@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Комірка: створює LXC у Proxmox VE і встановлює додаток.
 # Запуск у shell хоста Proxmox:
-#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/IsolRock45/komirka/main/ct/komirka.sh)"
+#   bash -c "$(curl -fsSL https://raw.githubusercontent.com/rostyslav-p-lviv/komirka/main/ct/komirka.sh)"
 # Без запитань: var_auto=1 та, за потреби, var_ctid, var_hostname, var_cpu, var_ram, var_disk, var_storage,
 # var_template_storage, var_bridge, var_ip (dhcp або 192.168.1.50/24), var_gateway, var_port, var_backup_dir.
 # License: MIT
 
 set -Eeuo pipefail
 
-REPO="${KOMIRKA_REPO:-IsolRock45/komirka}"
+REPO="${KOMIRKA_REPO:-rostyslav-p-lviv/komirka}"
 BRANCH="${KOMIRKA_BRANCH:-main}"
 TITLE="Комірка"
 CREATED=""
