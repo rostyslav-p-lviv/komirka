@@ -87,8 +87,11 @@ echo "Оновлюю \$OLD -> \$NEW"
 KOMIRKA_REPO="$REPO" bash "\$T/src/install.sh"
 EOF
 chmod 755 /usr/local/bin/komirka-update
-# Коротка команда update, як у Helper-Scripts, якщо її ще не зайняв інший додаток
-[ -n "$(command -v update || true)" ] || ln -s komirka-update /usr/local/bin/update
+# Посилання в /usr/bin: у сеансі pct enter теки /usr/local/bin може не бути в PATH
+ln -sfn /usr/local/bin/komirka-update /usr/bin/komirka-update
+ln -sfn /usr/local/bin/komirka-password /usr/bin/komirka-password
+# Коротка команда update, як у Helper-Scripts, якщо її не зайняв інший додаток
+if [ ! -e /usr/bin/update ]; then ln -sfn /usr/local/bin/komirka-update /usr/bin/update; fi
 
 echo "5/5 Служба"
 cat > "$UNIT" <<EOF
