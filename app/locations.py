@@ -70,15 +70,31 @@ def make_cells(c, org_id, code, rows, cols):
 def create(c, parent_id, kind, name="", rows=0, cols=0, notes=""):
     parent = c.execute("SELECT * FROM locations WHERE id=?", (parent_id,)).fetchone() if parent_id else None
     code, n = next_code(c, parent, kind)
-    if kind == "organizer":
-        rows, cols = min(max(rows or 1, 1), 26), min(max(cols or 1, 1), 30)
+    if kind == "organizer" and rows and cols:  # поділ на комірки необов'язковий
+        rows, cols = min(max(rows, 1), 26), min(max(cols, 1), 30)
     else:
         rows = cols = None
     lid = c.execute("INSERT INTO locations(parent_id,kind,name,code,rows,cols,notes) VALUES(?,?,?,?,?,?,?)",
                     (parent_id, kind, name or f"{web.KINDS[kind]} {n}", code, rows, cols, notes)).lastrowid
-    if kind == "organizer":
+    if rows:
         make_cells(c, lid, code, rows, cols)
     return lid
+
+
+def drop_cells(c, org_id):
+    """Прибирає поділ: усе з комірок переходить просто в органайзер, однакові деталі додаються."""
+    rank = {"none": 0, "few": 1, "many": 2}
+    cells = "SELECT id FROM locations WHERE parent_id=? AND kind='cell'"
+    for s in c.execute(f"SELECT * FROM stock WHERE location_id IN ({cells}) ORDER BY id", (org_id,)).fetchall():
+        have = c.execute("SELECT * FROM stock WHERE part_id=? AND location_id=?", (s["part_id"], org_id)).fetchone()
+        if have:
+            c.execute("UPDATE stock SET qty=qty+?, level=? WHERE id=?",
+                      (s["qty"], max(s["level"], have["level"], key=rank.get), have["id"]))
+            c.execute("DELETE FROM stock WHERE id=?", (s["id"],))
+        else:
+            c.execute("UPDATE stock SET location_id=? WHERE id=?", (org_id, s["id"]))
+    c.execute(f"UPDATE drafts SET location_id=? WHERE location_id IN ({cells})", (org_id, org_id))
+    c.execute("DELETE FROM locations WHERE parent_id=? AND kind='cell'", (org_id,))
 
 
 @router.get("/locations")
@@ -99,12 +115,13 @@ def add(request: Request, f=Depends(web.form)):
     parent = web.i(f.get("parent_id"))
     count = web.i(f.get("count"), 1, 1, 60)
     name = web.s(f, "name", 80)
+    rows, cols = (web.i(f.get("rows"), 1), web.i(f.get("cols"), 1)) if f.get("divide") else (0, 0)
     with db.tx() as c:
         if parent and not c.execute("SELECT 1 FROM locations WHERE id=?", (parent,)).fetchone():
             parent = None
         for n in range(count):
             lid = create(c, parent, kind, f"{name} {n + 1}" if name and count > 1 else name,
-                         web.i(f.get("rows"), 1), web.i(f.get("cols"), 1))
+                         rows, cols)
     if count > 1:
         return web.go(request, f"/l/{parent}" if parent else "/locations", f"Створено місць: {count}.")
     return web.go(request, f"/l/{lid}", "Місце створено.")
@@ -119,7 +136,7 @@ def show(request: Request, lid: int):
         t = {x["id"]: x for x in tree(c)}
         kids = [x for x in t.values() if x["parent_id"] == lid]
         grid = None
-        if loc["kind"] == "organizer":
+        if loc["cols"]:
             names = {}
             for r in c.execute("""SELECT s.location_id l, p.name, p.qty_mode, s.qty, s.level FROM stock s
                 JOIN parts p ON p.id=s.part_id JOIN locations x ON x.id=s.location_id
@@ -152,8 +169,11 @@ def edit(request: Request, lid: int, f=Depends(web.form)):
         elif parent in descendants(c, lid):
             return web.go(request, back, "Місце не можна перенести в нього самого.", "err")
         rows, cols = loc["rows"], loc["cols"]
-        if loc["kind"] == "organizer":
-            rows, cols = web.i(f.get("rows"), rows, 1, 26), web.i(f.get("cols"), cols, 1, 30)
+        if loc["kind"] == "organizer" and not f.get("divide"):
+            drop_cells(c, lid)
+            rows = cols = None
+        elif loc["kind"] == "organizer":
+            rows, cols = web.i(f.get("rows"), rows or 1, 1, 26), web.i(f.get("cols"), cols or 1, 1, 30)
             busy = c.execute("""SELECT count(*) FROM locations l WHERE parent_id=? AND kind='cell' AND (r>? OR c>?)
                 AND EXISTS(SELECT 1 FROM stock s WHERE s.location_id=l.id)""", (lid, rows, cols)).fetchone()[0]
             if busy:
@@ -177,7 +197,7 @@ def delete(request: Request, lid: int):
     with db.tx() as c:
         loc = web.need(c.execute("SELECT * FROM locations WHERE id=?", (lid,)).fetchone())
         if loc["kind"] == "cell":
-            return web.go(request, f"/l/{lid}", "Комірка зникне, якщо зменшити розмір органайзера.", "err")
+            return web.go(request, f"/l/{lid}", "Комірка зникне, якщо зменшити органайзер або вимкнути поділ на комірки.", "err")
         ids = descendants(c, lid)
         ph = ",".join("?" * len(ids))
         if c.execute(f"SELECT 1 FROM stock WHERE location_id IN ({ph})", ids).fetchone():

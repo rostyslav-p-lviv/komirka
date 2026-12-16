@@ -2,6 +2,7 @@
 <label>Тип<select name="kind" id="kind">{% for k, v in KINDS.items() if k!='cell' %}<option value="{{ k }}" {{ 'selected' if (loc is defined and {'room':'shelf','shelf':'drawer'}.get(loc.kind,'drawer')==k) }}>{{ v }}</option>{% endfor %}</select></label>
 <label>Назва<input name="name" maxlength="80" placeholder="Майстерня, Полиця над столом"></label>
 {% if loc is defined %}<input type="hidden" name="parent_id" value="{{ loc.id }}">{% else %}<label>Де знаходиться<select name="parent_id"><option value="">окремо</option>{% for l in parents if l.kind!='cell' %}<option value="{{ l.id }}">{{ l.code }}: {{ l.path|join(' / ') }}</option>{% endfor %}</select></label>{% endif %}
-<div class="grid2 org"><label>Рядів комірок<input type="number" name="rows" min="1" max="26" value="5"></label><label>Комірок у ряду<input type="number" name="cols" min="1" max="30" value="8"></label></div>
+<label class="inl org"><input type="checkbox" name="divide" value="1" data-divide> Ділити на комірки</label>
+<div class="grid2 cells"><label>Рядів комірок<input type="number" name="rows" min="1" max="26" value="5"></label><label>Комірок у ряду<input type="number" name="cols" min="1" max="30" value="8"></label></div>
 <label>Скільки однакових створити<input type="number" name="count" min="1" max="60" value="1"></label>
 <button class="main">Створити</button></form>

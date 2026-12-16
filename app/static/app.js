@@ -59,12 +59,15 @@ if ($("[data-poll]")) {
   tick();
 }
 
-// нове місце: розміри лише для органайзера
-const kind = $("#kind");
-if (kind) {
-  const f = () => { $(".org", kind.form).hidden = kind.value !== "organizer"; };
-  kind.addEventListener("change", f); f();
-}
+// органайзер: поділ на комірки за бажанням
+$$("[data-divide]").forEach(d => {
+  const kind = $("#kind", d.form), f = () => {
+    const org = !kind || kind.value === "organizer";
+    d.parentElement.hidden = !org;
+    $(".cells", d.form).hidden = !org || !d.checked;
+  };
+  kind?.addEventListener("change", f); d.addEventListener("change", f); f();
+});
 
 // етикетки
 const picks = $$(".pickloc input");

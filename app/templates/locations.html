@@ -3,5 +3,5 @@
 <div class="cols rev"><section>
 <div class="head"><h1>Місця</h1>{% if loose %}<a class="dim" href="/?state=loose">{{ loose }} {{ plural(loose,'деталь','деталі','деталей') }} без місця</a>{% endif %}</div>
 {% if not tree %}<div class="blank"><p>Створи кімнату, у ній полиці, на полицях ящички та органайзери. Рівні можна пропускати: деталь може лежати й просто на полиці.</p></div>{% endif %}
-<ul class="tree">{% for l in tree %}<li style="--d:{{ l.depth }}">{{ m.code(l.id, l.code) }}<a href="/l/{{ l.id }}">{{ l.name }}</a>{% if l.kind=='organizer' %}<span class="dim">{{ l.rows }}×{{ l.cols }}</span>{% endif %}<i>{{ l.total or '' }}</i></li>{% endfor %}</ul>
+<ul class="tree">{% for l in tree %}<li style="--d:{{ l.depth }}">{{ m.code(l.id, l.code) }}<a href="/l/{{ l.id }}">{{ l.name }}</a>{% if l.cols %}<span class="dim">{{ l.rows }}×{{ l.cols }}</span>{% endif %}<i>{{ l.total or '' }}</i></li>{% endfor %}</ul>
 </section><aside>{% include "_loc_add.html" %}</aside></div>{% endblock %}

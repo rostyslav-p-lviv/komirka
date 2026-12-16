@@ -89,14 +89,14 @@ def test_locations(cl):
     cl.post("/locations", data={"kind": "shelf", "parent_id": room["id"], "name": "Полиця", "count": 3})
     sh = one("SELECT * FROM locations WHERE name='Полиця 2'")
     assert sh["code"] == f"{room['code']}-S2"
-    cl.post("/locations", data={"kind": "organizer", "parent_id": sh["id"], "name": "Орг", "rows": 3, "cols": 4})
+    cl.post("/locations", data={"kind": "organizer", "parent_id": sh["id"], "name": "Орг", "divide": 1, "rows": 3, "cols": 4})
     org = one("SELECT * FROM locations WHERE name='Орг'")
     assert one("SELECT count(*) FROM locations WHERE parent_id=?", org["id"])[0] == 12
     cell = one("SELECT * FROM locations WHERE parent_id=? AND name='C4'", org["id"])
     pid = part(cl, name="У комірці", stock_loc=cell["id"])
-    r = cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": org["code"], "rows": 2, "cols": 4, "parent_id": sh["id"]})
+    r = cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": org["code"], "divide": 1, "rows": 2, "cols": 4, "parent_id": sh["id"]})
     assert "Не зменшено" in r.text
-    cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": "МК9", "rows": 3, "cols": 5, "parent_id": sh["id"]})
+    cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": "МК9", "divide": 1, "rows": 3, "cols": 5, "parent_id": sh["id"]})
     assert one("SELECT code FROM locations WHERE id=?", cell["id"])[0] == "MK9-C4"
     assert cl.get("/?q=мк9-с4", follow_redirects=False).headers["location"] == f"/l/{cell['id']}"
     assert "самого" in cl.post(f"/l/{room['id']}", data={"name": "М", "code": room["code"], "parent_id": sh["id"]}).text
@@ -106,6 +106,31 @@ def test_locations(cl):
     cl.post(f"/parts/{pid}/delete")
     cl.post(f"/l/{room['id']}/delete")
     assert not one("SELECT 1 FROM locations WHERE id=?", cell["id"])
+
+
+def test_organizer_without_cells(cl):
+    cl.post("/locations", data={"kind": "organizer", "name": "Разом", "rows": 5, "cols": 8})
+    o = one("SELECT * FROM locations WHERE name='Разом'")
+    kids = lambda: one("SELECT count(*) FROM locations WHERE parent_id=?", o["id"])[0]
+    assert o["cols"] is None and kids() == 0
+    a, b = part(cl, name="Гвинт", stock_loc=o["id"], stock_qty=2), part(cl, name="Гайка", stock_loc=o["id"])
+    assert "Гвинт" in cl.get(f"/l/{o['id']}").text and 'class="drawers"' not in cl.get(f"/l/{o['id']}").text
+    ed = {"name": "Разом", "code": o["code"]}
+    cl.post(f"/l/{o['id']}", data={**ed, "divide": 1, "rows": 2, "cols": 2})
+    t = cl.get(f"/l/{o['id']}").text
+    assert kids() == 4 and 'class="drawers"' in t and "Гвинт" in t
+    c1, c2 = [r[0] for r in db.connect().execute("SELECT id FROM locations WHERE parent_id=? ORDER BY id LIMIT 2", (o["id"],))]
+    with db.tx() as c:
+        c.execute("INSERT INTO stock(part_id,location_id,qty,level) VALUES(?,?,5,'few'),(?,?,1,'many')", (a, c1, a, c2))
+        c.execute("UPDATE stock SET location_id=? WHERE part_id=?", (c2, b))
+        c.execute("INSERT INTO drafts(kind,status,location_id) VALUES('name','error',?)", (c1,))
+    cl.post(f"/l/{o['id']}", data=ed)
+    rows = [tuple(r) for r in db.connect().execute("SELECT location_id,qty,level FROM stock WHERE part_id=?", (a,))]
+    assert kids() == 0 and rows == [(o["id"], 8, "many")]
+    assert one("SELECT location_id,qty FROM stock WHERE part_id=?", b)[0] == o["id"]
+    assert one("SELECT location_id FROM drafts WHERE status='error'")[0] == o["id"]
+    with db.tx() as c:
+        c.execute("DELETE FROM drafts WHERE status='error'")
 
 
 @pytest.mark.parametrize("q,text,hit", [
