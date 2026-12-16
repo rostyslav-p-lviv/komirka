@@ -5,11 +5,28 @@
 <div class="bar" data-bar role="progressbar" aria-label="Обробка чернеток" aria-valuemin="0"><i></i></div>
 <p class="dim" data-note></p>
 <p class="dim">Можна перейти в інший розділ або закрити сторінку: робота триває на сервері й не зіб'ється.</p></div>{% endif %}
-{% if not rows %}<div class="blank"><p>Чернеток немає. Вони з'являються, коли ШІ заповнює картки, і чекають на твою перевірку.</p><p><a class="btn main" href="/add">Додати деталі</a></p></div>{% else %}
+<p class="fresh" id="fresh" hidden>З'явилися нові зміни. <button type="button">Оновити список</button></p>
+{% if not rows and not table %}<div class="blank"><p>Чернеток немає. Вони з'являються, коли ШІ заповнює картки, і чекають на твою перевірку.</p><p><a class="btn main" href="/add">Додати деталі</a></p></div>{% else %}
+{% if table %}<form method="post" action="/drafts/save" data-keep>
+<div class="head sub"><h2>Чекають перевірки</h2><span class="dim">{{ table|length }}</span></div>
+<div class="row savebar"><button class="main" name="act" value="save">Зберегти позначені (<span data-count>0</span>)</button><button type="button" data-check-all>Позначити всі</button><button type="button" data-check-clean title="Без попереджень і без схожих деталей">Позначити без зауважень</button>
+<label class="setloc">Покласти позначені в<select data-setloc><option value="-">вибери місце</option>{{ m.locopts(locs, -1) }}</select></label><button class="danger" name="act" value="delete" data-confirm="Видалити позначені чернетки?">Видалити</button></div>
+<ul class="dtable">{% for t in table %}{% set id = t.d.id %}<li data-row="{{ id }}" {% if not t.warn and not t.same and t.p.category_id %}data-clean{% endif %}>
+<label class="sel"><input type="checkbox" name="pick" value="{{ id }}" aria-label="Позначити: {{ t.p.name }}"></label>
+<a class="pic" href="/drafts/{{ id }}" aria-label="Відкрити чернетку повністю">{% if t.d.photo %}<img src="/files/{{ t.d.photo|thumb }}" alt="" loading="lazy">{% else %}{{ m.ic('draft') }}{% endif %}</a>
+<label class="c-name">Назва<input name="name-{{ id }}" value="{{ t.p.name }}" maxlength="200" data-edit="name"></label>
+<label class="c-cat">Категорія<select name="cat-{{ id }}" data-edit="category_id"><option value="" data-mode="exact">Без категорії</option>{% for k in cats %}<option value="{{ k.id }}" data-mode="{{ k.qty_mode }}" {{ 'selected' if k.id==t.p.category_id }}>{{ k.name }}</option>{% endfor %}</select></label>
+<label class="c-qty" {{ 'hidden' if t.p.qty_mode=='approx' }}>Штук<input name="qty-{{ id }}" type="number" min="0" inputmode="numeric" value="{{ t.p.stock[0].qty }}" data-edit="qty"></label>
+<label class="c-lvl" {{ 'hidden' if t.p.qty_mode!='approx' }}>Залишок<select name="lvl-{{ id }}" data-edit="level">{% for k, v in LEVELS.items() %}<option value="{{ k }}" {{ 'selected' if k==t.p.stock[0].level }}>{{ v }}</option>{% endfor %}</select></label>
+<label class="c-loc">Місце<select name="loc-{{ id }}" data-edit="location_id">{{ m.locopts(locs, t.p.stock[0].location_id) }}</select></label>
+<div class="c-info"><a href="/drafts/{{ id }}">Відкрити повністю</a>{% for x in t.p.params[:3] %}<span><i>{{ x.name }}</i> {{ x.value }}</span>{% endfor %}{% if t.buy and t.buy.price is not none and t.buy.price is defined %}<span><i>Ціна</i> {{ t.buy.price|money }} {{ t.buy.currency }}</span>{% endif %}{% if t.src %}<a href="{{ t.src }}" target="_blank" rel="noopener noreferrer">{{ host(t.src) }}</a>{% endif %}
+{% if t.warn %}<span class="wrn">{{ t.warn[0] }}{% if t.warn|length>1 %} (ще {{ t.warn|length-1 }}){% endif %}</span>{% endif %}
+{% for s in t.same %}<span class="dup">Схожа вже є: <a href="/parts/{{ s.id }}" target="_blank">{{ s.name }}</a> <button formaction="/drafts/{{ id }}/merge/{{ s.id }}">Додати до неї</button></span>{% endfor %}</div></li>{% endfor %}</ul></form>{% endif %}
+{% if rows and table %}<h2>Решта</h2>{% endif %}
 {% if busy and not has_ai %}<p class="flash err">Немає ключа ШІ. <a href="/settings">Додати ключ</a></p>{% endif %}
-<ul class="parts drafts">{% for d in rows %}<li data-draft="{{ d.id }}">
+{% if rows %}<ul class="parts drafts">{% for d in rows %}<li data-draft="{{ d.id }}">
 <a class="pic" href="/drafts/{{ d.id }}" tabindex="-1" aria-hidden="true">{% if d.photo %}<img src="/files/{{ d.photo|thumb }}" alt="">{% else %}{{ m.ic('draft') }}{% endif %}</a>
 <div class="what"><a href="/drafts/{{ d.id }}">{{ d.title }}</a><p>{% if d.data.buy %}{% if d.data.buy.qty %}<span>{{ d.data.buy.qty }} шт.</span>{% endif %}{% if d.data.buy.price is not none %}<span>{{ d.data.buy.price|money }} {{ d.data.buy.currency }}</span>{% endif %}{% endif %}{% if d.part_id %}<span>доповнення наявної картки</span>{% endif %}{% if d.status=='error' %}<span class="bad">{{ d.error }}</span>{% endif %}<span class="live" data-live></span></p></div>
 <div class="where" data-status>{{ {'queued':'у черзі','working':'обробляється','ready':'чекає перевірки','error':'не вдалося'}[d.status] }}</div>
-<div class="num"><form method="post" action="/drafts/{{ d.id }}/delete" data-confirm="Видалити чернетку «{{ d.title }}»?"><button class="x" aria-label="Видалити чернетку">×</button></form></div></li>{% endfor %}</ul>{% endif %}
+<div class="num"><form method="post" action="/drafts/{{ d.id }}/delete" data-confirm="Видалити чернетку «{{ d.title }}»?"><button class="x" aria-label="Видалити чернетку">×</button></form></div></li>{% endfor %}</ul>{% endif %}{% endif %}
 {% endblock %}

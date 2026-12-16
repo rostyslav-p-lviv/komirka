@@ -1,0 +1,13 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}{% block title %}Назви й категорії — Комірка{% endblock %}
+{% block main %}<p class="crumb"><a href="/settings">Налаштування</a></p><h1>Впорядкувати назви й категорії</h1>
+<p>ШІ запропонує короткі українські назви та точніші категорії. Моделі й маркування не змінюються. У базі щось зміниться, лише коли ти це підтвердиш.</p>
+{% if busy %}<div class="prog" data-progress><p class="prog-top"><b role="status" data-stage>ШІ працює</b><span data-time aria-hidden="true"></span></p><div class="bar" data-bar role="progressbar" aria-label="Обробка" aria-valuemin="0"><i></i></div><p class="dim" data-note></p></div>{% endif %}
+{% for e in errs %}<p class="flash err">Частину деталей не перевірено. {{ e }}</p>{% endfor %}
+{% if sugg %}<form method="post" action="/tidy/apply" data-keep><div class="row savebar"><button class="main">Прийняти позначені (<span data-count>0</span>)</button><button type="button" data-check-all>Позначити всі</button><button name="drop" value="1" data-confirm="Відхилити всі пропозиції?">Відхилити всі</button></div>
+<ul class="dtable tidy">{% for s in sugg %}<li><label class="sel"><input type="checkbox" name="pick" value="{{ s.id }}" aria-label="Прийняти: {{ s.name }}"></label>
+<div class="was"><a href="/parts/{{ s.id }}" target="_blank">{{ s.old.name }}</a><span class="dim">{{ s.old.category or 'Без категорії' }}</span></div>
+<label class="c-name">Нова назва<input name="name-{{ s.id }}" value="{{ s.name }}" class="{{ 'chg' if s.name!=s.old.name }}"></label>
+<label class="c-cat">Категорія<select name="cat-{{ s.id }}" class="{{ 'chg' if s.category!=s.old.category }}"><option value="">Без категорії</option>{% for k in cats %}<option value="{{ k.id }}" {{ 'selected' if k.name==s.category }}>{{ k.name }}</option>{% endfor %}</select></label></li>{% endfor %}</ul></form>
+{% elif done and not busy and not errs %}<p class="flash">Усе гаразд: пропозицій немає.</p>{% endif %}
+{% if not busy %}{% if not has_ai %}<p class="flash err">Потрібен ключ ШІ. <a href="/settings#ai">Додати ключ</a></p>{% else %}
+<form method="post" action="/tidy"><div class="row"><button {{ 'class=main' if not sugg }} name="scope" value="all">Перевірити всі деталі ({{ n.all }})</button>{% if n.other %}<button name="scope" value="other">Лише «Інше» й без категорії ({{ n.other }})</button>{% endif %}</div><p class="dim">Один запит до ШІ на кожні 25 деталей.</p></form>{% endif %}{% endif %}{% endblock %}

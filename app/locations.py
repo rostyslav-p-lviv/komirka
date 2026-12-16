@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, Request
 
-from . import db, search, web
+from . import db, history, search, web
 
 router = APIRouter()
 PREFIX = {"room": "K", "shelf": "S", "drawer": "B", "organizer": "O", "cell": "C"}
@@ -10,7 +10,8 @@ def tree(c):
     """Плаский список у порядку дерева: id, depth, path, total."""
     rows = [dict(r) for r in c.execute("SELECT * FROM locations")]
     cnt = {r[0]: r[1] for r in c.execute(
-        "SELECT location_id, count(DISTINCT part_id) FROM stock WHERE location_id IS NOT NULL GROUP BY 1")}
+        "SELECT s.location_id, count(DISTINCT s.part_id) FROM stock s JOIN parts p ON p.id=s.part_id AND p.deleted='' "
+        "WHERE s.location_id IS NOT NULL GROUP BY 1")}
     kids = {}
     for r in rows:
         kids.setdefault(r["parent_id"], []).append(r)
@@ -85,7 +86,9 @@ def drop_cells(c, org_id):
     """Прибирає поділ: усе з комірок переходить просто в органайзер, однакові деталі додаються."""
     rank = {"none": 0, "few": 1, "many": 2}
     cells = "SELECT id FROM locations WHERE parent_id=? AND kind='cell'"
-    for s in c.execute(f"SELECT * FROM stock WHERE location_id IN ({cells}) ORDER BY id", (org_id,)).fetchall():
+    moved = c.execute(f"SELECT * FROM stock WHERE location_id IN ({cells}) ORDER BY id", (org_id,)).fetchall()
+    was = {s["part_id"]: history.snapshot(c, s["part_id"]) for s in moved}
+    for s in moved:
         have = c.execute("SELECT * FROM stock WHERE part_id=? AND location_id=?", (s["part_id"], org_id)).fetchone()
         if have:
             c.execute("UPDATE stock SET qty=qty+?, level=? WHERE id=?",
@@ -93,6 +96,8 @@ def drop_cells(c, org_id):
             c.execute("DELETE FROM stock WHERE id=?", (s["id"],))
         else:
             c.execute("UPDATE stock SET location_id=? WHERE id=?", (org_id, s["id"]))
+    for pid, before in was.items():
+        history.record(c, pid, before, "Поділ на комірки вимкнено")
     c.execute(f"UPDATE drafts SET location_id=? WHERE location_id IN ({cells})", (org_id, org_id))
     c.execute("DELETE FROM locations WHERE parent_id=? AND kind='cell'", (org_id,))
 
@@ -101,7 +106,7 @@ def drop_cells(c, org_id):
 def index(request: Request):
     with db.tx() as c:
         t = tree(c)
-        loose = c.execute("SELECT count(*) FROM parts p WHERE NOT EXISTS(SELECT 1 FROM stock s WHERE s.part_id=p.id "
+        loose = c.execute("SELECT count(*) FROM parts p WHERE p.deleted='' AND NOT EXISTS(SELECT 1 FROM stock s WHERE s.part_id=p.id "
                           "AND s.location_id IS NOT NULL)").fetchone()[0]
     return web.render(request, "locations.html", tree=[x for x in t if x["kind"] != "cell"], loose=loose,
                       parents=t, nav="locations")
@@ -139,18 +144,21 @@ def show(request: Request, lid: int):
         if loc["cols"]:
             names = {}
             for r in c.execute("""SELECT s.location_id l, p.name, p.qty_mode, s.qty, s.level FROM stock s
-                JOIN parts p ON p.id=s.part_id JOIN locations x ON x.id=s.location_id
+                JOIN parts p ON p.id=s.part_id AND p.deleted='' JOIN locations x ON x.id=s.location_id
                 WHERE x.parent_id=? ORDER BY p.name""", (lid,)):
                 empty = r["qty"] == 0 if r["qty_mode"] == "exact" else r["level"] == "none"
                 names.setdefault(r["l"], []).append((r["name"], empty))
             cells = {(x["r"], x["c"]): {**x, "parts": names.get(x["id"], [])} for x in kids if x["kind"] == "cell"}
             grid = [[cells.get((r, k)) for k in range(1, loc["cols"] + 1)] for r in range(1, loc["rows"] + 1)]
             kids = [x for x in kids if x["kind"] != "cell"]
-        parts = list_rows(c, "p.id IN (SELECT part_id FROM stock WHERE location_id=?)", (lid,), at=lid)
+        parts = list_rows(c, "p.deleted='' AND p.id IN (SELECT part_id FROM stock WHERE location_id=?)", (lid,), at=lid)
+        from .parts import categories
+        cats = categories(c)
         banned = set(descendants(c, lid))
         parents = [x for x in t.values() if x["id"] not in banned and x["kind"] != "cell"]
     return web.render(request, "location.html", loc=loc, path=path, kids=kids, grid=grid, parts=parts,
-                      parents=parents, total=t[lid]["total"], nav="locations")
+                      parents=parents, total=t[lid]["total"], nav="locations",
+                      ids=[p["id"] for p in parts], allcats=cats, locs=list(t.values()))
 
 
 @router.post("/l/{lid}")
@@ -175,7 +183,7 @@ def edit(request: Request, lid: int, f=Depends(web.form)):
         elif loc["kind"] == "organizer":
             rows, cols = web.i(f.get("rows"), rows or 1, 1, 26), web.i(f.get("cols"), cols or 1, 1, 30)
             busy = c.execute("""SELECT count(*) FROM locations l WHERE parent_id=? AND kind='cell' AND (r>? OR c>?)
-                AND EXISTS(SELECT 1 FROM stock s WHERE s.location_id=l.id)""", (lid, rows, cols)).fetchone()[0]
+                AND EXISTS(SELECT 1 FROM stock s JOIN parts p ON p.id=s.part_id AND p.deleted='' WHERE s.location_id=l.id)""", (lid, rows, cols)).fetchone()[0]
             if busy:
                 return web.go(request, back, f"Не зменшено: у зайвих комірках ще лежать деталі (комірок: {busy}).", "err")
             c.execute("DELETE FROM locations WHERE parent_id=? AND kind='cell' AND (r>? OR c>?)", (lid, rows, cols))
@@ -200,7 +208,7 @@ def delete(request: Request, lid: int):
             return web.go(request, f"/l/{lid}", "Комірка зникне, якщо зменшити органайзер або вимкнути поділ на комірки.", "err")
         ids = descendants(c, lid)
         ph = ",".join("?" * len(ids))
-        if c.execute(f"SELECT 1 FROM stock WHERE location_id IN ({ph})", ids).fetchone():
+        if c.execute(f"SELECT 1 FROM stock s JOIN parts p ON p.id=s.part_id AND p.deleted='' WHERE s.location_id IN ({ph})", ids).fetchone():
             return web.go(request, f"/l/{lid}", "Спершу перенеси деталі: місце або його вкладені місця не порожні.", "err")
         for d in reversed(ids):  # від найглибших до кореня
             c.execute("DELETE FROM locations WHERE id=?", (d,))

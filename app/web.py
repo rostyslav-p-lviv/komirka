@@ -60,7 +60,7 @@ def plural(n, one, few, many):
     return many
 
 
-templates.env.filters.update(money=money, dmy=dmy, thumb=files.thumb, short=short, when=when)
+templates.env.filters.update(money=money, dmy=dmy, dt=lambda s: f"{dmy(s)} {s[11:16]}".strip(), thumb=files.thumb, short=short, when=when)
 templates.env.globals.update(LEVELS=LEVELS, CONDITIONS=CONDITIONS, PROTOCOLS=PROTOCOLS, FIRMWARES=FIRMWARES,
                              KINDS=KINDS, COLORS=COLORS, CURRENCIES=CURRENCIES, VERSION=config.VERSION, plural=plural,
                              host=lambda u: urlsplit(u).netloc.removeprefix("www."))
@@ -76,7 +76,7 @@ def render(request: Request, name, status=200, **ctx):
             if r and r["flash"]:
                 ctx["flash"] = ctx["flash"] or json.loads(r["flash"])
                 c.execute("UPDATE sessions SET flash='' WHERE token_hash=?", (h,))
-            ctx["draft_count"] = c.execute("SELECT count(*) FROM drafts").fetchone()[0]
+            ctx["draft_count"] = c.execute("SELECT count(*) FROM drafts WHERE kind<>'tidy'").fetchone()[0]
             ctx["ai_busy"] = c.execute("SELECT count(*) FROM drafts WHERE status IN ('queued','working')").fetchone()[0]
             ctx["backup_error"] = db.settings(c)["backup_last_error"]
     return templates.TemplateResponse(request, name, ctx, status_code=status)

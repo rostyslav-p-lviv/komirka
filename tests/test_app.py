@@ -189,6 +189,7 @@ def test_part_lifecycle(cl):
     assert one("SELECT count(*) FROM purchases WHERE part_id=?", pid)[0] == 2
     left = [x[0] for x in db.connect().execute("SELECT stored FROM files WHERE part_id=?", (pid,))]
     cl.post(f"/parts/{pid}/delete")
+    cl.post("/trash", data={"id": pid, "act": "erase"})
     assert left and not any((config.FILES / x).exists() for x in left)
 
 
@@ -276,7 +277,7 @@ def test_ai_list_fallback_and_merge(cl, monkeypatch):
     drain()
     assert sum("googleapis" in c.url.host for c in calls) == 3  # кожна модель Gemini по разу, далі вони на паузі
     t = cl.get("/drafts").text
-    assert "120,40 UAH" in t and "чекає перевірки" in t
+    assert "120,40 UAH" in t and "Чекають перевірки" in t
     d = one("SELECT * FROM drafts WHERE kind='item' ORDER BY id")
     t = cl.get(f"/drafts/{d['id']}").text
     assert "Схоже, така деталь уже є" in t
@@ -682,7 +683,7 @@ def test_colors(cl):
     assert go("part", 99999, "tint", "red").status_code == 404 and cl.post("/paint", json=[]).status_code == 400
     cl.post("/categories/colors")
     cs = [r[0] for r in db.connect().execute("SELECT color FROM categories")]
-    assert "" not in cs and one("SELECT color FROM categories WHERE id=?", cid)[0] == "sky" and max(cs.count(x) for x in cs) <= 2
+    assert "" not in cs and one("SELECT color FROM categories WHERE id=?", cid)[0] == "sky" and max(cs.count(x) for x in cs) <= 3
     cl.post("/categories", data={"id": cid, "name": "Датчики", "params": "Вимірює"})  # зміна назви не скидає колір
     assert one("SELECT color,tint FROM categories WHERE id=?", cid)[:] == ("sky", "green")
     assert cl.get("/categories").status_code == 200 and cl.get(f"/parts/{a}").status_code == 200
@@ -690,10 +691,12 @@ def test_colors(cl):
 
 def test_migration_from_v1(tmp_path):
     c = db.connect(tmp_path / "old.db")
-    c.executescript(db.SCHEMA + "PRAGMA user_version=1;INSERT INTO parts(name) VALUES('Стара');")
+    c.executescript(db.SCHEMA + "PRAGMA user_version=1;INSERT INTO parts(name) VALUES('Стара');INSERT INTO categories(name,sort) VALUES('Реле',0),('Інше',1),('корпуси й кріплення',2);")
     db.migrate(c)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 3 and c.execute("SELECT count(*) FROM ai_usage").fetchone()[0] == 0
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 4 and c.execute("SELECT count(*) FROM ai_usage").fetchone()[0] == 0
     assert c.execute("SELECT name FROM parts").fetchone()[0] == "Стара"
+    names = [r[0] for r in c.execute("SELECT name FROM categories ORDER BY sort, id")]
+    assert names.index("Клеми, дроти й термоусадка") < names.index("Інше") and "Мотори й механіка" in names and "Корпуси й кріплення" not in names
 
 
 def test_truncated_answer_is_not_a_card(cl, monkeypatch):
@@ -829,3 +832,178 @@ def test_password_change(cl):
     assert cl.get("/", follow_redirects=False).status_code == 303
     with db.tx() as d:
         auth.set_password(d, "секретний-пароль")
+
+
+# ---------- 1.9 ----------
+
+def loc(cl, name):
+    cl.post("/locations", data={"kind": "drawer", "name": name})
+    return one("SELECT id FROM locations WHERE name=? ORDER BY id DESC", name)[0]
+
+
+def stock(pid):
+    return sorted(((r[0], r[1]) for r in db.connect().execute("SELECT location_id,qty FROM stock WHERE part_id=?", (pid,))), key=lambda x: x[0] or 0)
+
+
+def log(pid):
+    with db.tx() as c:
+        from app import history
+        return history.entries(c, "h.part_id=?", (pid,))
+
+
+def test_history_and_undo(cl):
+    a, b = loc(cl, "Журнал А"), loc(cl, "Журнал Б")
+    pid = part(cl, name="Історична", stock_loc=a, stock_qty=10)
+    assert log(pid)[0]["reason"] == "Додано" and log(pid)[0]["delta"] == "+10"
+    sid = one("SELECT id FROM stock WHERE part_id=?", pid)[0]
+    for _ in range(3):
+        cl.post(f"/stock/{sid}", json={"delta": -1})
+    assert len(log(pid)) == 2 and log(pid)[0]["delta"] == "−3"  # підряд натиснуте — один запис
+    assert "Там лише 7" in cl.post(f"/parts/{pid}/move", data={"stock": sid, "qty": 8, "act": "take"}).text
+    cl.post(f"/parts/{pid}/move", data={"stock": sid, "qty": 2, "act": "take", "note": "датчик у підвалі"})
+    t = cl.get(f"/parts/{pid}").text
+    assert "датчик у підвалі" in t and "Взято −2" in t and stock(pid) == [(a, 5)]
+    minus3 = log(pid)[1]["id"]
+    cl.post(f"/history/{minus3}/undo", data={"back": f"/parts/{pid}"})
+    assert stock(pid) == [(a, 8)]  # пізніша зміна лишилася
+    cl.post(f"/history/{minus3}/undo")
+    assert stock(pid) == [(a, 8)]  # двічі не скасовується
+    cl.post("/parts/bulk", data={"ids": pid, "act": "place", "location_id": b})
+    assert stock(pid) == [(b, 8)] and "→" in log(pid)[0]["text"][0]
+    cl.post(f"/history/{log(pid)[0]['id']}/undo")
+    assert stock(pid) == [(a, 8)]
+    cl.post(f"/history/{log(pid)[0]['id']}/note", data={"note": "<b>x", "back": "//evil.com"})
+    assert "&lt;b&gt;x" in cl.get("/history").text
+    cl.post(f"/stock/{sid}", json={"delta": 1})
+    n = len(log(pid))
+    s2 = one("SELECT id FROM stock WHERE part_id=?", pid)[0]
+    cl.post(f"/stock/{s2}", json={"delta": 1})
+    cl.post(f"/stock/{s2}", json={"delta": -1})
+    assert len(log(pid)) == n  # туди й назад — сліду немає
+    ap = part(cl, name="Приблизна", qty_mode="approx", stock_level="many")
+    cl.post(f"/stock/{one('SELECT id FROM stock WHERE part_id=?', ap)[0]}", json={"level": "few"})
+    assert log(ap)[0]["text"] == ["без місця: багато → мало"]
+    cl.post(f"/history/{log(ap)[0]['id']}/undo")
+    assert one("SELECT level FROM stock WHERE part_id=?", ap)[0] == "many"
+
+
+def test_bulk(cl):
+    a, b = loc(cl, "Масове А"), loc(cl, "Масове Б")
+    x, y = part(cl, name="Масова 1"), part(cl, name="Масова 2", tags="старий")
+    z = part(cl, name="Масова 3", stock_loc=[a, b], stock_qty=[1, 2], stock_level=["many", "many"])
+    go = lambda act, ids=(x, y, z), **kw: cl.post("/parts/bulk", data={"ids": ",".join(map(str, ids)), "act": act, "back": "/?q=масова", **kw})
+    t = go("place", location_id=b).text
+    assert "Місце змінено: 2 деталі" in t and "Пропущено 1" in t and stock(x) == [(b, 3)] and stock(z) == [(a, 1), (b, 2)]
+    cid = one("SELECT id FROM categories WHERE name='Мотори й механіка'")[0]
+    go("category", category_id=cid)
+    assert cl.get("/?q=механіка").text.count("Масова") >= 3
+    go("tag_add", tag="Новий, ще")
+    go("tag_drop", tag="старий")
+    assert "Масова 2" in cl.get("/?q=новий").text and "Масова 2" not in cl.get("/?q=старий").text
+    go("tint", tint="red")
+    assert one("SELECT tint FROM parts WHERE id=?", z)[0] == "red"
+    assert go("tint", tint="#fff").status_code == 400 and go("boom").status_code == 400
+    assert "Познач" in go("category", ids=()).text
+    assert "data-picking" in cl.get(f"/l/{b}").text and "Вибрати кілька" in cl.get("/").text
+
+
+def test_trash(cl):
+    a = loc(cl, "Під кошик")
+    r = cl.post("/parts/new", data={"name": "Смітникова", "stock_loc": a, "stock_qty": 4, "stock_level": "many"},
+                files=[("photo", ("a.png", png(), "image/png"))], follow_redirects=False)
+    pid = int(r.headers["location"].rsplit("/", 1)[1])
+    keep = part(cl, name="Смітникова друга")
+    st = one("SELECT stored FROM files WHERE part_id=?", pid)[0]
+    cl.post("/parts/bulk", data={"ids": f"{pid},{keep}", "act": "delete", "back": "/"})
+    assert "Смітникова" not in cl.get("/?q=смітникова").text.split("<main>")[1].replace("Знайдено за «смітникова»", "")
+    assert "Смітникова" not in cl.get(f"/l/{a}").text and "у кошику" in cl.get(f"/parts/{pid}").text
+    assert (config.FILES / st).exists()
+    assert cl.post(f"/stock/{one('SELECT id FROM stock WHERE part_id=?', pid)[0]}", json={"delta": 1}).status_code == 404
+    assert cl.post(f"/parts/{pid}/edit", data={"name": "x"}).status_code == 404
+    with db.tx() as c:
+        from app import drafts
+        assert not drafts.similar(drafts.known_parts(c), {"name": "Смітникова"})
+    cl.post("/trash", data={"id": pid, "act": "restore"})
+    assert stock(pid) == [(a, 4)] and "Смітникова" in cl.get(f"/l/{a}").text
+    assert "Видалено назавжди: 1" in cl.post("/trash", data={"id": [keep, pid], "act": "erase"}).text  # живу деталь так не стерти
+    assert one("SELECT 1 FROM parts WHERE id=?", pid)
+    cl.post(f"/parts/{pid}/delete")
+    assert "Місце видалено" in cl.post(f"/l/{a}/delete").text  # деталь у кошику не тримає місце
+    from app import bulk
+    bulk.purge()
+    assert one("SELECT 1 FROM parts WHERE id=?", pid)
+    with db.tx() as c:
+        c.execute("UPDATE parts SET deleted='2026-01-01T00:00:00' WHERE id=?", (pid,))
+    bulk.purge()
+    assert not one("SELECT 1 FROM parts WHERE id=?", pid) and not (config.FILES / st).exists()
+
+
+def test_export(cl):
+    import csv
+    from openpyxl import load_workbook
+    r = cl.post("/parts/new", data={"name": "=1+1 Експортна", "param_name": "Опір", "param_value": "10 кОм", "stock_loc": "", "stock_qty": "7",
+        "stock_level": "many", "tags": "вивіз", "buy_price": "45,5", "buy_qty": "10", "buy_seller": "Ali", "buy_date": "2026-12-01"})
+    part(cl, name="Сторонняя")
+    rows = list(csv.reader(io.StringIO(cl.get("/export.csv?q=вивіз").content.decode("utf-8-sig")), delimiter=";"))
+    assert len(rows) == 2 and rows[1][0] == "'=1+1 Експортна" and rows[1][4] == "7" and rows[1][6] == "Опір: 10 кОм" and rows[1][12] == "4,55"
+    wb = load_workbook(io.BytesIO(cl.get("/export.xlsx?q=вивіз").content))
+    assert wb.sheetnames == ["Деталі", "Покупки"] and wb["Деталі"]["A2"].value == "=1+1 Експортна" and wb["Деталі"]["A2"].data_type == "s"
+    assert wb["Деталі"]["E2"].value == 7 and wb["Покупки"]["E2"].value == 4.55 and wb["Покупки"].max_row == 2
+    assert cl.get("/export.exe").status_code == 404 and r.status_code == 200
+
+
+def test_drafts_table(cl, monkeypatch):
+    keys()
+    a = loc(cl, "Для чернеток")
+    names = iter(["Модуль AAA111", "Модуль BBB222", "Модуль CCC333"])
+    mock(monkeypatch, lambda r: gem({**CARD, "name": (n := next(names)), "marking": n.split()[1], "warnings": []}))
+    cl.post("/add", data={"kind": "name", "names": "a\nb\nc"})
+    drain()
+    ids = [r[0] for r in db.connect().execute("SELECT id FROM drafts ORDER BY id")]
+    t = cl.get("/drafts").text
+    assert t.count("data-row=") == 3 and "Модуль AAA111" in t and t.count("data-clean>") == 3
+    q = lambda i, f, v: cl.post(f"/drafts/{i}/quick", json={"field": f, "value": v}).status_code
+    assert q(ids[0], "name", "Моя назва AAA111") == 200 and q(ids[0], "location_id", str(a)) == 200 and q(ids[0], "qty", "6") == 200
+    assert q(ids[0], "status", "x") == 404 and q(ids[0], "location_id", "99999") == 400
+    assert "Моя назва AAA111" in cl.get("/drafts").text and "Моя назва AAA111" in cl.get(f"/drafts/{ids[0]}").text
+    res = cid_of("Резистори")
+    r = cl.post("/drafts/save", data={"act": "save", "pick": ids[:2], f"cat-{ids[1]}": res, f"name-{ids[1]}": "Друга BBB222", f"qty-{ids[1]}": "9", f"lvl-{ids[1]}": "few"})
+    assert "Збережено: 2 деталі" in r.text
+    p1, p2 = one("SELECT * FROM parts WHERE name='Моя назва AAA111'"), one("SELECT * FROM parts WHERE name='Друга BBB222'")
+    assert stock(p1["id"]) == [(a, 6)] and one("SELECT count(*) FROM pins WHERE part_id=?", p1["id"])[0] == 1
+    assert p2["qty_mode"] == "approx" and p2["category_id"] == res and one("SELECT level FROM stock WHERE part_id=?", p2["id"])[0] == "few"
+    assert [r[0] for r in db.connect().execute("SELECT id FROM drafts")] == ids[2:]
+    assert "Не збережено: 1" in cl.post("/drafts/save", data={"act": "save", "pick": ids[2], f"name-{ids[2]}": ""}).text or not one("SELECT 1 FROM drafts WHERE id=?", ids[2])
+    cl.post("/drafts/save", data={"act": "delete", "pick": ids[2]})
+    assert not one("SELECT 1 FROM drafts")
+
+
+def cid_of(name):
+    return one("SELECT id FROM categories WHERE name=?", name)[0]
+
+
+def test_tidy(cl, monkeypatch):
+    keys()
+    other = cid_of("Інше")
+    with db.tx() as c:
+        c.execute("UPDATE parts SET category_id=1")
+    a, b = part(cl, name="«Перемычки ПАПА-ПАПА»", category_id=other), part(cl, name="Step Up Module MT3608", category_id=other)
+    c_ = part(cl, name="Клема PCT-413", category_id=other)
+
+    def h(r):
+        t = json.loads(r.content)["contents"][0]["parts"][-1]["text"]
+        assert "«Перемычки" in t and "Клеми, дроти й термоусадка" in t
+        return gem({"items": [{"id": a, "name": "«Перемички тато-тато»", "category": "Клеми, дроти й термоусадка"},
+                              {"id": b, "name": "Підвищувальний модуль", "category": "DC-DC перетворювачі"},  # загубив модель
+                              {"id": c_, "name": "Клема PCT-413", "category": "Вигадана"}, {"id": 99999, "name": "x", "category": "Інше"}]})
+    mock(monkeypatch, h)
+    cl.post("/tidy", data={"scope": "other"})
+    assert "data-progress" in cl.get("/tidy").text and 'id="draft-count"' not in cl.get("/").text
+    drain()
+    t = cl.get("/tidy").text
+    assert 'value="Перемички тато-тато"' in t and 'value="Step Up Module MT3608"' in t and f'name="name-{c_}"' not in t
+    assert "Чернеток немає" in cl.get("/drafts").text and one("SELECT name FROM parts WHERE id=?", a)[0].startswith("«Перемычки")
+    cl.post("/tidy/apply", data={"pick": a, f"name-{a}": "Перемички тато-тато", f"cat-{a}": cid_of("Клеми, дроти й термоусадка")})
+    assert tuple(one("SELECT name,category_id FROM parts WHERE id=?", a)) == ("Перемички тато-тато", cid_of("Клеми, дроти й термоусадка"))
+    assert one("SELECT category_id FROM parts WHERE id=?", b)[0] == other and not one("SELECT 1 FROM drafts")
+    assert "Перемички" in cl.get("/?q=термоусадка").text

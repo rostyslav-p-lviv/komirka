@@ -16,8 +16,8 @@
   <nav class="cats" aria-label="Категорії"><a href="{{ link('', state) }}" {% if not cat %}aria-current="true"{% endif %}>Усі категорії <i>{{ total }}</i></a>{% for k in cats %}<a href="{{ link(k.id, state) }}" {% if cat==k.id|string %}aria-current="true"{% endif %} data-color="{{ k.color }}">{{ k.name }} <i>{{ k.n }}</i></a>{% endfor %}<a class="cfg" href="/categories">Кольори категорій</a></nav>
 </aside>
 <section>
-  <div class="head"><h1>{% if q %}Знайдено за «{{ q }}»{% else %}Деталі{% endif %}</h1><span class="dim">{{ found }} {{ plural(found,'позиція','позиції','позицій') }}</span></div>
-  {% if rows %}{{ m.rows(rows) }}{% else %}<div class="blank"><p>Нічого не знайдено. Спробуй коротший запит або прибери фільтр.</p><p><a href="/">Показати все</a></p></div>{% endif %}
+  <div class="head"><h1>{% if q %}Знайдено за «{{ q }}»{% else %}Деталі{% endif %}</h1><span class="dim">{{ found }} {{ plural(found,'позиція','позиції','позицій') }}</span>{% if rows %}<span class="tools"><button type="button" data-picking>Вибрати кілька</button><details class="menu"><summary class="btn">Експорт</summary><div>{% for k, v in [('xlsx','Excel'),('csv','CSV')] %}<a href="/export.{{ k }}?q={{ q|urlencode }}&cat={{ cat }}&state={{ state }}">{{ v }}</a>{% endfor %}<p class="dim">Потрапить те, що зараз у списку: {{ found }}.</p></div></details></span>{% endif %}</div>
+  {% if rows %}{% include "_bulk.html" %}{{ m.rows(rows) }}{% else %}<div class="blank"><p>Нічого не знайдено. Спробуй коротший запит або прибери фільтр.</p><p><a href="/">Показати все</a></p></div>{% endif %}
   {% if pages > 1 %}<nav class="row pager" aria-label="Сторінки">{% if page>1 %}<a class="btn" href="{{ link(cat,state,page-1) }}">Назад</a>{% endif %}<span>{{ page }} з {{ pages }}</span>{% if page<pages %}<a class="btn" href="{{ link(cat,state,page+1) }}">Далі</a>{% endif %}</nav>{% endif %}
 </section></div>
 {% endif %}

@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 from . import config
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -68,6 +68,15 @@ ALTER TABLE categories ADD COLUMN tint TEXT NOT NULL DEFAULT '';
 ALTER TABLE parts ADD COLUMN tint TEXT NOT NULL DEFAULT '';
 """
 
+# parts.deleted — коли перенесено в кошик. stock_log.diff — залишок до і після в кожному місці
+SCHEMA_4 = """
+ALTER TABLE parts ADD COLUMN deleted TEXT NOT NULL DEFAULT '';
+CREATE TABLE stock_log(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  at TEXT NOT NULL, reason TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL, diff TEXT NOT NULL,
+  undone INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX log_part ON stock_log(part_id);
+"""
+
 # назва, режим кількості, чи це пристрій (протокол/прошивка/де встановлено), параметри
 CATEGORIES = [
     ("Плати Arduino", "exact", 1, ["Мікроконтролер", "Напруга живлення", "Логічні рівні", "Flash", "RAM", "USB", "Інтерфейси"]),
@@ -90,6 +99,9 @@ CATEGORIES = [
     ("Перехідники й кабелі", "exact", 0, ["З", "На", "Довжина"]),
     ("Кнопки й перемикачі", "approx", 0, ["Тип", "Розмір", "Фіксація", "Контактів"]),
     ("Живлення й акумулятори", "exact", 0, ["Тип", "Напруга", "Струм", "Ємність"]),
+    ("Клеми, дроти й термоусадка", "approx", 0, ["Тип", "Контактів", "Переріз", "Довжина"]),
+    ("Корпуси й кріплення", "approx", 0, ["Тип", "Розмір", "Матеріал"]),
+    ("Мотори й механіка", "exact", 0, ["Тип", "Напруга", "Струм", "Момент", "Розмір"]),
     ("Інструменти", "exact", 0, []),
     ("Інше", "exact", 0, []),
 ]
@@ -116,12 +128,27 @@ def tx():
         c.close()
 
 
+def new_categories(c, names):
+    """Додає категорії до вже наявної бази, перед «Інше». Однойменні не чіпає."""
+    have = {r[0].lower() for r in c.execute("SELECT name FROM categories")}
+    last = c.execute("SELECT id,sort FROM categories WHERE name='Інше'").fetchone()
+    at = last["sort"] if last else c.execute("SELECT coalesce(max(sort),0)+1 FROM categories").fetchone()[0]
+    for name, mode, dev, params in CATEGORIES:
+        if name in names and name.lower() not in have:
+            cid = c.execute("INSERT INTO categories(name,qty_mode,device,sort) VALUES(?,?,?,?)", (name, mode, dev, at)).lastrowid
+            c.executemany("INSERT INTO category_params(category_id,name,sort) VALUES(?,?,?)", [(cid, p, j) for j, p in enumerate(params)])
+            at += 1
+    if last:
+        c.execute("UPDATE categories SET sort=? WHERE id=?", (at, last["id"]))
+    c.commit()
+
+
 def migrate(c):
     v = c.execute("PRAGMA user_version").fetchone()[0]
     if v > SCHEMA_VERSION:
         raise RuntimeError("База створена новішою версією додатка. Онови додаток.")
     if v == 0:
-        c.executescript("BEGIN;" + SCHEMA + SCHEMA_2 + SCHEMA_3 + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
+        c.executescript("BEGIN;" + SCHEMA + SCHEMA_2 + SCHEMA_3 + SCHEMA_4 + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
         for i, (name, mode, dev, params) in enumerate(CATEGORIES):
             cid = c.execute("INSERT INTO categories(name,qty_mode,device,sort) VALUES(?,?,?,?)",
                             (name, mode, dev, i)).lastrowid
@@ -129,9 +156,11 @@ def migrate(c):
                           [(cid, p, j) for j, p in enumerate(params)])
         c.commit()
     else:
-        for n, sql in ((2, SCHEMA_2), (3, SCHEMA_3)):
+        for n, sql in ((2, SCHEMA_2), (3, SCHEMA_3), (4, SCHEMA_4)):
             if v < n:
                 c.executescript(f"BEGIN;{sql}PRAGMA user_version={n};COMMIT;")
+        if v < 4:
+            new_categories(c, ("Клеми, дроти й термоусадка", "Корпуси й кріплення", "Мотори й механіка"))
 
 
 def init():

@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% import "_m.html" as m with context %}
 {% block title %}{{ p.name }} — Комірка{% endblock %}
 {% block main %}
+{% if p.deleted %}<form class="check trashed" method="post" action="/trash"><input type="hidden" name="id" value="{{ p.id }}"><p><b>Ця деталь у кошику</b> з {{ p.deleted|dmy }}.</p><button name="act" value="restore">Відновити</button></form>{% endif %}
 <datalist id="sellers">{% for s in sellers %}<option value="{{ s }}">{% endfor %}</datalist>
 <div class="part">
 <div class="gallery">
@@ -16,7 +17,10 @@
   {% if p.qty_mode=='exact' and p.stock|length>1 %}<li class="sum"><span>Разом</span><b><span data-total>{{ p.qty }}</span> шт.</b></li>{% endif %}</ul>
   <div class="row"><a class="btn main" href="/parts/{{ p.id }}/edit">Редагувати</a>
   {{ m.paint('part', p.id, 'tint', p.tint, 'Фон деталі у списку', 'Фон у списку') }}
-  <form method="post" action="/parts/{{ p.id }}/delete" data-confirm="Видалити «{{ p.name }}» разом із фото й історією покупок?"><button class="danger">Видалити</button></form></div>
+  <form method="post" action="/parts/{{ p.id }}/delete" data-confirm="Перенести «{{ p.name }}» в кошик?"><button class="danger">Видалити</button></form></div>
+  {% if p.qty_mode=='exact' %}<details class="refill"><summary>Взяти або покласти кілька</summary><form method="post" action="/parts/{{ p.id }}/move">
+  {% if p.stock|length>1 %}<label>Де<select name="stock">{% for s in p.stock %}<option value="{{ s.id }}">{{ s.code or 'без місця' }} ({{ s.qty }})</option>{% endfor %}</select></label>{% else %}<input type="hidden" name="stock" value="{{ p.stock[0].id }}">{% endif %}
+  <label class="few">Скільки<input type="number" name="qty" min="1" value="1" inputmode="numeric" required></label><label>Куди або звідки, необов'язково<input name="note" maxlength="200" placeholder="датчик у підвалі"></label><div class="row"><button class="main" name="act" value="take">Взяти</button><button name="act" value="put">Покласти</button></div></form></details>{% endif %}
   {% if has_ai %}<details class="refill"><summary>Доповнити через ШІ</summary><form method="post" action="/parts/{{ p.id }}/refill">{{ m.site_field(sites, site, 'Сайт або сторінка товару, необов\'язково') }}<button>Заповнити порожні поля</button></form></details>{% endif %}
 </div></div>
 
@@ -49,4 +53,5 @@
 {% if p.qty_mode=='exact' %}<label>Додати цю кількість до залишку<select name="add_to">{% for s in p.stock %}<option value="{{ s.id }}">{{ s.code or 'без місця' }} (зараз {{ s.qty }})</option>{% endfor %}<option value="">не змінювати залишок</option></select></label>{% endif %}
 <button class="main">Додати покупку</button></form></details>
 </section>
+{% if log %}<section id="history"><h2>Історія кількості</h2>{{ m.log(log, '/parts/%d'|format(p.id)) }}</section>{% endif %}
 {% endblock %}

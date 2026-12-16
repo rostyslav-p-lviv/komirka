@@ -7,7 +7,7 @@ DB_PATH = DATA / "komirka.db"
 FILES = DATA / "files"
 TMP = DATA / "tmp"
 LOCAL_BACKUPS = DATA / "backups"
-VERSION = "1.8.1"
+VERSION = "1.9.0"
 MAX_UPLOAD = 25 * 1024 * 1024
 SESSION_DAYS = 90
 

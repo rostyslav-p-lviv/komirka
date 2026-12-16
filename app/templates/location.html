@@ -5,7 +5,7 @@
 {% if loc.notes %}<p class="notes">{{ loc.notes }}</p>{% endif %}
 <div class="row"><a class="btn main" href="/add?loc={{ loc.id }}">Покласти сюди деталь</a><a class="btn" href="/labels?loc={{ loc.id }}">Етикетки</a></div>
 {% if grid %}<div class="scroll"><div class="drawers" style="--c:{{ loc.cols }}">{% for row in grid %}{% for x in row %}{% if x %}<a href="/l/{{ x.id }}" class="{{ 'has' if x.parts }}" title="{{ x.parts|map(attribute=0)|join(', ') }}"><b>{{ x.name }}</b>{% for n, e in x.parts[:2] %}<span class="{{ 'out' if e }}">{{ n }}</span>{% endfor %}{% if x.parts|length>2 %}<span>ще {{ x.parts|length-2 }}</span>{% endif %}</a>{% else %}<i></i>{% endif %}{% endfor %}{% endfor %}</div></div>{% endif %}
-{% if parts %}<h2>{{ 'Просто в органайзері' if grid else 'Лежить тут' }}</h2>{{ m.rows(parts) }}{% elif not grid and not kids %}<div class="blank"><p>Тут порожньо.</p></div>{% endif %}
+{% if parts %}<div class="head sub"><h2>{{ 'Просто в органайзері' if grid else 'Лежить тут' }}</h2><span class="tools"><button type="button" data-picking>Вибрати кілька</button></span></div>{% include "_bulk.html" %}{{ m.rows(parts) }}{% elif not grid and not kids %}<div class="blank"><p>Тут порожньо.</p></div>{% endif %}
 {% if kids %}<h2>Усередині</h2><ul class="tree">{% for l in kids %}<li style="--d:0">{{ m.code(l.id, l.code) }}<a href="/l/{{ l.id }}">{{ l.name }}</a><i>{{ l.total or '' }}</i></li>{% endfor %}</ul>{% endif %}
 <div class="duo">{% if loc.kind!='cell' %}{% include "_loc_add.html" %}{% endif %}
 <form class="panel" method="post" action="/l/{{ loc.id }}"><h2>Змінити місце</h2>

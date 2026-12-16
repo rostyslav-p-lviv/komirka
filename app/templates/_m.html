@@ -16,6 +16,7 @@
 <ul class="parts">
 {% for p in list %}
 <li class="{{ 'empty' if p.empty }}" data-color="{{ p.color or '' }}" data-tint="{{ p.bg }}">
+  <label class="sel"><input type="checkbox" data-pick value="{{ p.id }}" aria-label="Позначити: {{ p.name }}"></label>
   <a class="pic" href="/parts/{{ p.id }}" tabindex="-1" aria-hidden="true">{% if p.photo %}<img src="/files/{{ p.photo|thumb }}" alt="" loading="lazy">{% else %}{{ ic('chip') }}{% endif %}</a>
   <div class="what"><a href="/parts/{{ p.id }}">{{ p.name }}</a>
     <p>{% if p.condition=='broken' %}<b class="bad">несправне</b>{% endif %}{% if p.package %}<span>{{ p.package }}</span>{% endif %}{% for x in p.params[:4] %}<span><i>{{ x.name }}</i> {{ x.value }}</span>{% endfor %}{% if p.installed_at %}<span><i>Встановлено</i> {{ p.installed_at }}</span>{% endif %}</p></div>
@@ -26,6 +27,11 @@
 {% endfor %}
 </ul>
 {% endmacro %}
+
+{% macro log(list, back, named=false) %}<ul class="log">{% for h in list %}<li class="{{ 'undone' if h.undone }}"><span class="dim">{{ h.at|dt }}</span>
+<div>{% if named %}<a href="/parts/{{ h.part_id }}">{{ h.name }}</a>{% endif %}<p><b>{{ h.reason }}{{ ' ' ~ h.delta if h.delta }}</b>{% for t in h.text %}<span>{{ t }}</span>{% endfor %}{% if h.note %}<span>{{ h.note }}</span>{% endif %}</p>
+<details><summary>{{ 'Змінити примітку' if h.note else 'Додати примітку' }}</summary><form method="post" action="/history/{{ h.id }}/note"><input type="hidden" name="back" value="{{ back }}"><input name="note" value="{{ h.note }}" maxlength="200" aria-label="Примітка" placeholder="пішло на датчик у підвалі"><button>Зберегти</button></form></details></div>
+{% if h.undone %}<span class="dim">скасовано</span>{% else %}<form method="post" action="/history/{{ h.id }}/undo"><input type="hidden" name="back" value="{{ back }}"><button>Скасувати</button></form>{% endif %}</li>{% endfor %}</ul>{% endmacro %}
 
 {% macro locopts(locs, sel) %}<option value="">без місця</option>{% for l in locs %}<option value="{{ l.id }}" {{ 'selected' if l.id==sel }}>{{ l.code }}: {{ l.path|join(' / ') }}</option>{% endfor %}{% endmacro %}
 

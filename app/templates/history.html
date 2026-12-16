@@ -1,0 +1,3 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}{% block title %}Історія — Комірка{% endblock %}
+{% block main %}<div class="narrow"><p class="crumb"><a href="/settings">Налаштування</a></p><h1>Історія кількості</h1>
+{% if rows %}<p class="dim">Останні {{ rows|length }} {{ plural(rows|length,'зміна','зміни','змін') }}. Скасування повертає саме цю зміну й не чіпає пізніших.</p>{{ m.log(rows, '/history', true) }}{% else %}<div class="blank"><p>Змін ще не було. Тут з'являться всі додавання, списання й перенесення деталей.</p></div>{% endif %}</div>{% endblock %}

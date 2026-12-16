@@ -1,0 +1,6 @@
+{% extends "base.html" %}{% block title %}Кошик — Комірка{% endblock %}
+{% block main %}<div class="narrow"><p class="crumb"><a href="/settings">Налаштування</a></p><h1>Кошик</h1>
+{% if not rows %}<div class="blank"><p>Кошик порожній. Видалені деталі лежать тут {{ keep }} днів, потім стираються назавжди.</p></div>{% else %}
+<p class="dim">Деталі разом із фото й покупками зберігаються {{ keep }} днів після видалення.</p>
+<form method="post" action="/trash"><div class="row"><button class="main" name="act" value="restore">Відновити позначені</button><button class="danger" name="act" value="erase" data-confirm="Видалити позначені деталі назавжди?">Видалити назавжди</button><button type="button" data-check-all>Позначити всі</button></div>
+<ul class="tree">{% for r in rows %}<li style="--d:0"><label><input type="checkbox" name="id" value="{{ r.id }}"> {{ r.name }}</label><span class="dim">{{ r.cat or '' }}</span><i>ще {{ r.left }} {{ plural(r.left,'день','дні','днів') }}</i></li>{% endfor %}</ul></form>{% endif %}</div>{% endblock %}

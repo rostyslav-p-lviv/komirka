@@ -3,7 +3,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import config, db, files, llm, locations, search, web
+from . import config, db, files, history, llm, locations, search, web
 
 router = APIRouter()
 PAGE = 60
@@ -50,6 +50,30 @@ def list_rows(c, where, args, at=None):
     return rows
 
 
+def find(c, q="", cat="", state=""):
+    """Деталі за пошуком і фільтрами, за назвою. Те саме бачить список і експорт."""
+    where, args = "p.deleted=''", []
+    if cat == "none":
+        where += " AND p.category_id IS NULL"
+    elif cat.isdigit():
+        where += " AND p.category_id=?"
+        args.append(int(cat))
+    if state == "loose":
+        where += " AND NOT EXISTS(SELECT 1 FROM stock s WHERE s.part_id=p.id AND s.location_id IS NOT NULL)"
+    elif state == "installed":
+        where += " AND p.installed_at<>''"
+    elif state == "broken":
+        where += " AND p.condition='broken'"
+    m = search.matcher(q)
+    ids = [r["id"] for r in c.execute(f"SELECT p.id,p.search_text FROM parts p WHERE {where}", args) if m(r["search_text"])]
+    rows = []
+    for n in range(0, len(ids), 500):
+        ch = ids[n:n + 500]
+        rows += list_rows(c, f"p.id IN ({','.join('?' * len(ch))})", ch)
+    rows.sort(key=lambda r: r["name"].lower())
+    return [r for r in rows if r["low"]] if state == "low" else rows
+
+
 @router.get("/")
 def index(request: Request, q: str = "", cat: str = "", state: str = "", page: int = 1):
     q = q[:200]
@@ -58,35 +82,16 @@ def index(request: Request, q: str = "", cat: str = "", state: str = "", page: i
             loc = c.execute("SELECT id FROM locations WHERE code=?", (search.as_code(q),)).fetchone()
             if loc:
                 return web.go(request, f"/l/{loc['id']}")
-        where, args = "1=1", []
-        if cat == "none":
-            where += " AND p.category_id IS NULL"
-        elif cat.isdigit():
-            where += " AND p.category_id=?"
-            args.append(int(cat))
-        if state == "loose":
-            where += " AND NOT EXISTS(SELECT 1 FROM stock s WHERE s.part_id=p.id AND s.location_id IS NOT NULL)"
-        elif state == "installed":
-            where += " AND p.installed_at<>''"
-        elif state == "broken":
-            where += " AND p.condition='broken'"
-        m = search.matcher(q)
-        ids = [r["id"] for r in c.execute(f"SELECT p.id,p.search_text FROM parts p WHERE {where}", args)
-               if m(r["search_text"])]
-        rows = []
-        for n in range(0, len(ids), 500):
-            ch = ids[n:n + 500]
-            rows += list_rows(c, f"p.id IN ({','.join('?' * len(ch))})", ch)
-        rows.sort(key=lambda r: r["name"].lower())
-        if state == "low":
-            rows = [r for r in rows if r["low"]]
+        rows = find(c, q, cat, state)
         cats = [dict(r) for r in c.execute("""SELECT k.id,k.name,k.color,count(p.id) n FROM categories k
-            JOIN parts p ON p.category_id=k.id GROUP BY k.id ORDER BY k.sort,k.name""")]
-        total = c.execute("SELECT count(*) FROM parts").fetchone()[0]
+            JOIN parts p ON p.category_id=k.id AND p.deleted='' GROUP BY k.id ORDER BY k.sort,k.name""")]
+        total = c.execute("SELECT count(*) FROM parts WHERE deleted=''").fetchone()[0]
+        ctx = {"allcats": categories(c), "locs": locations.tree(c)}
     pages = max(1, -(-len(rows) // PAGE))
     page = min(max(page, 1), pages)
     return web.render(request, "index.html", rows=rows[(page - 1) * PAGE:page * PAGE], found=len(rows), total=total,
-                      cats=cats, q=q, cat=cat, state=state, page=page, pages=pages, nav="parts")
+                      cats=cats, q=q, cat=cat, state=state, page=page, pages=pages,
+                      ids=[r["id"] for r in rows], nav="parts", **ctx)
 
 
 # ---------- форма картки ----------
@@ -157,6 +162,8 @@ def save(c, f, pid, junk, created):
             web.s(f, "notes", 8000), links, "approx" if web.s(f, "qty_mode") == "approx" else "exact",
             web.s(f, "protocol", 60), web.s(f, "firmware", 120), cond if cond in web.CONDITIONS else "",
             web.s(f, "installed_at", 200))
+    before = history.snapshot(c, pid) if pid else {}
+    fresh = not pid
     if pid:
         c.execute("""UPDATE parts SET name=?,marking=?,category_id=?,package=?,description=?,notes=?,links=?,qty_mode=?,
             protocol=?,firmware=?,condition=?,installed_at=?,updated=datetime('now') WHERE id=?""", (*vals, pid))
@@ -185,6 +192,7 @@ def save(c, f, pid, junk, created):
         merged[lo] = (web.i(qt, 0) + (old[0] if old else 0), max(lv, old[1], key=RANK.get) if old else lv)
     for lo, (qt, lv) in (merged or {None: (0, "none")}).items():
         c.execute("INSERT INTO stock(part_id,location_id,qty,level) VALUES(?,?,?,?)", (pid, lo, qt, lv))
+    history.record(c, pid, before, "Додано" if fresh else "Редагування")
     for fid in f.getlist("drop_file"):
         r = c.execute("SELECT * FROM files WHERE id=? AND part_id=?", (web.i(fid), pid)).fetchone()
         if r:
@@ -223,31 +231,33 @@ def new(request: Request, loc: int | None = None, cat: int | None = None):
     return web.render(request, "part_form.html", p=p, draft=None, action="/parts/new", title="Нова деталь", nav="add", **ctx)
 
 
+def create_part(c, f, junk, created):
+    """Нова деталь із форми або чернетки разом із покупкою та фото."""
+    pid = save(c, f, None, junk, created)
+    d = read_purchase(f, "buy_")
+    if d["filled"]:
+        add_purchase(c, pid, d)
+    did = web.i(f.get("draft_id"))
+    r = c.execute("SELECT * FROM drafts WHERE id=?", (did,)).fetchone() if did else None
+    if r:
+        if r["photo"] and f.get("keep_photo"):
+            c.execute("INSERT INTO files(part_id,kind,stored,original) VALUES(?,'photo',?,'')", (pid, r["photo"]))
+        elif r["photo"]:
+            junk.append(r["photo"])
+        c.execute("DELETE FROM drafts WHERE id=?", (did,))
+    search.reindex(c, pid)
+    return pid
+
+
 @router.post("/parts/new")
 def create(request: Request, f=Depends(web.form)):
-    def run(c, junk, created):
-        pid = save(c, f, None, junk, created)
-        d = read_purchase(f, "buy_")
-        if d["filled"]:
-            add_purchase(c, pid, d)
-        did = web.i(f.get("draft_id"))
-        if did:
-            r = c.execute("SELECT * FROM drafts WHERE id=?", (did,)).fetchone()
-            if r:
-                if r["photo"] and f.get("keep_photo"):
-                    c.execute("INSERT INTO files(part_id,kind,stored,original) VALUES(?,'photo',?,'')", (pid, r["photo"]))
-                elif r["photo"]:
-                    junk.append(r["photo"])
-                c.execute("DELETE FROM drafts WHERE id=?", (did,))
-        search.reindex(c, pid)
-        return pid
     try:
-        pid = save_safe(run)
+        pid = save_safe(lambda c, junk, created: create_part(c, f, junk, created))
     except files.BadFile as e:
         return JSONResponse({"error": str(e)}, 400)
     if f.get("draft_id"):
         with db.tx() as c:
-            nx = c.execute("SELECT id FROM drafts WHERE status='ready' AND part_id IS NULL ORDER BY id LIMIT 1").fetchone()
+            nx = c.execute("SELECT id FROM drafts WHERE status='ready' AND part_id IS NULL AND kind<>'tidy' ORDER BY id LIMIT 1").fetchone()
         if nx and f.get("then") == "next":
             return web.go(request, f"/drafts/{nx['id']}", "Деталь збережено. Наступна чернетка.")
     return web.go(request, f"/parts/{pid}", "Деталь збережено.")
@@ -259,6 +269,7 @@ def show(request: Request, pid: int):
         p = load(c, pid)
         ctx = form_ctx(c)
         has_ai = bool(llm.configured(db.settings(c)))
+        log = history.entries(c, "h.part_id=?", (pid,), 50)
     best = {}
     for b in p["purchases"]:
         if b["unit"] is not None and (b["currency"] not in best or b["unit"] < best[b["currency"]]["unit"]):
@@ -269,7 +280,7 @@ def show(request: Request, pid: int):
         ctx["sites"] = sites(c)
     site = next((b["url"] for b in p["purchases"] if b["url"]), "")
     last = next((b for b in p["purchases"] if b["unit"] is not None and b["date"]), None)
-    return web.render(request, "part.html", p=p, best=best, last=last, has_ai=has_ai, site=site, nav="parts", **ctx)
+    return web.render(request, "part.html", p=p, best=best, last=last, has_ai=has_ai, site=site, log=log, nav="parts", **ctx)
 
 
 @router.get("/parts/{pid}/edit")
@@ -283,7 +294,7 @@ def edit(request: Request, pid: int):
 @router.post("/parts/{pid}/edit")
 def update(request: Request, pid: int, f=Depends(web.form)):
     def run(c, junk, created):
-        web.need(c.execute("SELECT 1 FROM parts WHERE id=?", (pid,)).fetchone())
+        web.need(c.execute("SELECT 1 FROM parts WHERE id=? AND deleted=''", (pid,)).fetchone())
         save(c, f, pid, junk, created)
         c.execute("DELETE FROM drafts WHERE id=? AND part_id=?", (web.i(f.get("draft_id")), pid))
         search.reindex(c, pid)
@@ -296,11 +307,28 @@ def update(request: Request, pid: int, f=Depends(web.form)):
 
 @router.post("/parts/{pid}/delete")
 def delete(request: Request, pid: int):
-    def run(c, junk, created):
-        junk += [r[0] for r in c.execute("SELECT stored FROM files WHERE part_id=?", (pid,))]
-        c.execute("DELETE FROM parts WHERE id=?", (pid,))
-    save_safe(run)
-    return web.go(request, "/", "Деталь видалено.")
+    from .bulk import KEEP_DAYS, to_trash
+    with db.tx() as c:
+        to_trash(c, [pid])
+    return web.go(request, "/", f"Деталь перенесено в кошик. Відновити можна протягом {KEEP_DAYS} днів у налаштуваннях.")
+
+
+@router.post("/parts/{pid}/move")
+def move(request: Request, pid: int, f=Depends(web.form)):
+    """Взяти або покласти кілька штук, з приміткою, куди пішло."""
+    back, n = f"/parts/{pid}", web.i(f.get("qty"), 0)
+    with db.tx() as c:
+        s = web.need(c.execute("SELECT s.* FROM stock s JOIN parts p ON p.id=s.part_id WHERE s.id=? AND s.part_id=? AND p.deleted='' "
+                               "AND p.qty_mode='exact'", (web.i(f.get("stock")), pid)).fetchone())
+        if not n:
+            return web.go(request, back, "Вкажи кількість.", "err")
+        take = web.s(f, "act") == "take"
+        if take and n > s["qty"]:
+            return web.go(request, back, f"Там лише {s['qty']} шт.", "err")
+        before = history.snapshot(c, pid)
+        c.execute("UPDATE stock SET qty=qty+? WHERE id=?", (-n if take else n, s["id"]))
+        history.record(c, pid, before, "Взято" if take else "Покладено", web.s(f, "note", 200))
+    return web.go(request, back, f"{'Взято' if take else 'Покладено'}: {n} шт.")
 
 
 @router.post("/stock/{sid}")
@@ -312,13 +340,15 @@ async def adjust(request: Request, sid: int):
     except ValueError:
         raise HTTPException(400)
     with db.tx() as c:
-        web.need(c.execute("SELECT 1 FROM stock WHERE id=?", (sid,)).fetchone())
+        pid = web.need(c.execute("SELECT s.part_id FROM stock s JOIN parts p ON p.id=s.part_id WHERE s.id=? AND p.deleted=''", (sid,)).fetchone())[0]
+        before = history.snapshot(c, pid)
         if body.get("level") in web.LEVELS:
             c.execute("UPDATE stock SET level=? WHERE id=?", (body["level"], sid))
         elif isinstance(body.get("delta"), int) and abs(body["delta"]) <= 10 ** 6:
             c.execute("UPDATE stock SET qty=max(0,min(10000000,qty+?)) WHERE id=?", (body["delta"], sid))
         else:
             raise HTTPException(400)
+        history.record(c, pid, before, "Змінено кнопками", merge=True)
         r = c.execute("SELECT * FROM stock WHERE id=?", (sid,)).fetchone()
         total = c.execute("SELECT sum(qty) FROM stock WHERE part_id=?", (r["part_id"],)).fetchone()[0]
     return {"qty": r["qty"], "level": r["level"], "total": total}
@@ -358,7 +388,9 @@ def purchase_add(request: Request, pid: int, f=Depends(web.form)):
         add_purchase(c, pid, d)
         sid = web.i(f.get("add_to"))
         if sid and d["qty"]:
+            before = history.snapshot(c, pid)
             c.execute("UPDATE stock SET qty=qty+? WHERE id=? AND part_id=?", (d["qty"], sid, pid))
+            history.record(c, pid, before, "Покупка", d["seller"])
         search.reindex(c, pid)
     return web.go(request, f"/parts/{pid}#purchases", "Покупку додано.")
 
@@ -391,7 +423,7 @@ def file(stored: str):
 def cats_page(request: Request):
     with db.tx() as c:
         cats = categories(c)
-        n = {r[0]: r[1] for r in c.execute("SELECT category_id,count(*) FROM parts GROUP BY 1")}
+        n = {r[0]: r[1] for r in c.execute("SELECT category_id,count(*) FROM parts WHERE deleted='' GROUP BY 1")}
     return web.render(request, "categories.html", cats=cats, n=n, nav="settings")
 
 

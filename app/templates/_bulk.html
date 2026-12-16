@@ -1,0 +1,10 @@
+{# масові дії: список ids — усе, що знайдено, не лише на цій сторінці #}
+<form class="bulk" id="bulk" method="post" action="/parts/bulk" data-ids="{{ ids|join(',') }}" hidden>
+<input type="hidden" name="ids"><input type="hidden" name="back" value="{{ request.url.path }}{{ '?' ~ request.url.query if request.url.query }}">
+<div class="bulk-top"><b role="status">Позначено: <span data-n>0</span></b><button type="button" data-all>Позначити всі {{ ids|length }}</button><button type="button" data-done>Закрити</button></div>
+<div class="bulk-do"><select name="act" aria-label="Дія"><option value="place">Покласти в місце</option><option value="category">Змінити категорію</option><option value="tag_add">Додати теги</option><option value="tag_drop">Прибрати теги</option><option value="tint">Змінити фон</option><option value="delete">Перенести в кошик</option></select>
+<select name="location_id" data-for="place" aria-label="Місце">{{ m.locopts(locs, none) }}</select>
+<select name="category_id" data-for="category" aria-label="Категорія" hidden><option value="">Без категорії</option>{% for k in allcats %}<option value="{{ k.id }}">{{ k.name }}</option>{% endfor %}</select>
+<input name="tag" data-for="tag_add tag_drop" aria-label="Теги через кому" placeholder="теги через кому" hidden>
+<select name="tint" data-for="tint" aria-label="Фон" hidden><option value="">Як у категорії</option><option value="none">Без фону</option>{% for k, v in COLORS.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select>
+<button class="main">Застосувати</button></div></form>

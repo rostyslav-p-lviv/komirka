@@ -45,7 +45,7 @@ def needs(d):
     return 1 if d["photo"] else 0
 
 
-ORDER = "SELECT * FROM drafts WHERE status='queued' ORDER BY kind='item', id"
+ORDER = "SELECT * FROM drafts WHERE status='queued' ORDER BY kind='tidy', kind='item', id"
 
 
 def pause_left():
@@ -74,6 +74,14 @@ def process(d, job, cats):
         items, who = job.ask(ai.list_prompt(d["input"], bool(shots)), shots, ai.clean_list,
                              asking("ШІ читає замовлення"), best=True)
         return data, who, items
+    if d["kind"] == "tidy":
+        from .tidy import rows_for
+        with db.tx() as c:
+            rows = rows_for(c, data["ids"])
+        if not rows:
+            return {**data, "sugg": []}, "", None
+        sugg, who = job.ask(ai.tidy_prompt(cats, rows), (), ai.clean_tidy(rows, cats), asking("ШІ впорядковує назви"))
+        return {**data, "sugg": sugg}, who, None
     site, page, note = data.get("site", ""), None, ""
     ims = [image] if image else ()
     query, card = d["input"], None
@@ -219,10 +227,11 @@ def models_loop():
 
 
 def backup_loop():
-    from . import backup
+    from . import backup, bulk
     while not stop.wait(30):
         try:
             backup.scheduled()
+            bulk.purge()
         except Exception:
             log.exception("Розклад копій")
 

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import auth, backup, config, db, drafts, labels, llm, locations, parts, quota, web, worker
+from . import auth, backup, bulk, config, db, drafts, history, labels, llm, locations, parts, quota, tidy, web, worker
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -70,7 +70,7 @@ async def guard(request: Request, call_next):
 
 
 app.mount("/static", StaticFiles(directory=config.APP_DIR / "static"), name="static")
-for m in (parts, locations, drafts, labels, backup):
+for m in (bulk, parts, locations, drafts, labels, backup, history, tidy):
     app.include_router(m.router)
 
 

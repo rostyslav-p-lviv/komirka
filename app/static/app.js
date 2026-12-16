@@ -43,6 +43,70 @@ $$("select[data-level]").forEach(s => {
   });
 });
 
+// таблиця чернеток: сторінка не оновлюється сама, поки людина в ній працює
+const keeping = () => { const f = $("[data-keep]"); return !!f && (f.contains(document.activeElement) || $$("[name=pick]:checked", f).length > 0); };
+const fresh = () => { const f = $("#fresh"); if (f) f.hidden = false; };
+$("#fresh button")?.addEventListener("click", () => location.reload());
+$$("[data-check-all]").forEach(b => b.addEventListener("click", () => {
+  const xs = $$("input[type=checkbox]:not([name=drop])", b.form), on = !xs.every(x => x.checked);
+  xs.forEach(x => x.checked = on); b.form.dispatchEvent(new Event("change"));
+}));
+$$("[data-keep]").forEach(f => {
+  const count = () => { const n = $("[data-count]", f); if (n) n.textContent = $$("[name=pick]:checked", f).length; };
+  f.addEventListener("change", count); count();
+  $("[data-check-clean]", f)?.addEventListener("click", () => {
+    $$("li", f).forEach(li => { const x = $("[name=pick]", li); if (x) x.checked = "clean" in li.dataset; }); count();
+  });
+  const save = async el => {
+    const li = el.closest("[data-row]");
+    const r = await fetch(`/drafts/${li.dataset.row}/quick`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ field: el.dataset.edit, value: el.value }) }).catch(() => null);
+    el.classList.toggle("unsaved", !r?.ok);
+    el.title = r?.ok ? "" : "Правку ще не збережено на сервері. Вона збережеться разом із деталлю.";
+  };
+  $$("[data-edit]", f).forEach(el => el.addEventListener("change", () => {
+    save(el);
+    if (el.dataset.edit === "category_id") {
+      const li = el.closest("li"), approx = el.selectedOptions[0].dataset.mode === "approx";
+      $(".c-qty", li).hidden = approx; $(".c-lvl", li).hidden = !approx;
+    }
+  }));
+  // Enter у полі не має зберігати позначені чернетки
+  f.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.matches("input:not([type=checkbox])")) { e.preventDefault(); e.target.blur(); } });
+  $("[data-setloc]", f)?.addEventListener("change", e => {
+    const v = e.target.value, rows = $$("[name=pick]:checked", f).map(x => x.closest("li"));
+    e.target.value = "-";
+    if (v === "-") return;
+    if (!rows.length) return alert("Спершу познач чернетки.");
+    rows.forEach(li => { const s = $("[data-edit=location_id]", li); s.value = v; save(s); });
+  });
+});
+
+// масові дії у списку деталей
+const bulk = $("#bulk");
+if (bulk) {
+  const all = bulk.dataset.ids.split(",").filter(Boolean), picked = new Set(), boxes = $$("[data-pick]");
+  const draw = () => { $("[data-n]", bulk).textContent = picked.size; boxes.forEach(b => b.checked = picked.has(b.value)); };
+  const mode = on => { document.body.classList.toggle("picking", on); bulk.hidden = !on; $("[data-picking]").hidden = on; if (!on) picked.clear(); draw(); };
+  $("[data-picking]").addEventListener("click", () => mode(true));
+  $("[data-done]", bulk).addEventListener("click", () => mode(false));
+  $("[data-all]", bulk).addEventListener("click", () => { const full = picked.size === all.length; picked.clear(); if (!full) all.forEach(x => picked.add(x)); draw(); });
+  let last = null;
+  boxes.forEach((b, n) => b.addEventListener("click", e => {
+    const from = e.shiftKey && last !== null ? Math.min(last, n) : n, to = e.shiftKey && last !== null ? Math.max(last, n) : n;
+    for (let i = from; i <= to; i++) b.checked ? picked.add(boxes[i].value) : picked.delete(boxes[i].value);
+    last = n; draw();
+  }));
+  const act = bulk.act, show = () => $$("[data-for]", bulk).forEach(x => x.hidden = !x.dataset.for.split(" ").includes(act.value));
+  act.addEventListener("change", show); show();
+  bulk.addEventListener("submit", e => {
+    if (!picked.size) { e.preventDefault(); return alert("Познач хоча б одну деталь."); }
+    if (act.value === "delete" && !confirm(`Перенести в кошик: ${picked.size}? Відновити можна протягом 30 днів.`)) return e.preventDefault();
+    bulk.ids.value = [...picked].join(",");
+  });
+  mode(false);
+}
+
 // прогрес ШІ: на сторінках чернеток докладно, на решті — плашка внизу
 if (document.body.dataset.busy !== undefined) {
   const box = $("[data-progress]"), pill = $("#ai-pill"), one = box?.dataset.for;
@@ -88,10 +152,11 @@ if (document.body.dataset.busy !== undefined) {
       if (!r.ok) throw 0;
       d = await r.json(); at = Date.now(); lost = 0;
       if (first === null) first = d.state;
-      if (box && d.state !== first) return location.reload();
+      if (box && d.state !== first) { if (!keeping()) return location.reload(); fresh(); }
       set($("#draft-count"), String(d.drafts));
       if (!d.busy) {
-        if (box) return location.reload();
+        if (box && !keeping()) return location.reload();
+        if (box) { fresh(); box.hidden = true; }
         finished = true; pill.hidden = false; pill.classList.add("end");
         set($("[data-stage]", pill), "ШІ закінчив." + (d.ready ? ` Чекають перевірки: ${d.ready}.` : "") + (d.failed ? ` Не вдалося: ${d.failed}.` : ""));
         set($("[data-time]", pill), "");
