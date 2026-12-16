@@ -9,7 +9,7 @@
 У shell **хоста Proxmox** (Datacenter → вузол → Shell) виконай:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/IsolRock45/komirka/main/ct/komirka.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/rostyslav-p-lviv/komirka/main/ct/komirka.sh)"
 ```
 
 Скрипт створить непривілейований LXC з Debian, встановить додаток і покаже адресу. Потрібен Proxmox VE 8 або 9, amd64.
@@ -23,7 +23,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/IsolRock45/komirka/main/
 
 ```bash
 var_auto=1 var_ip=192.168.1.50/24 var_gateway=192.168.1.1 var_disk=10 \
-  bash -c "$(curl -fsSL https://raw.githubusercontent.com/IsolRock45/komirka/main/ct/komirka.sh)"
+  bash -c "$(curl -fsSL https://raw.githubusercontent.com/rostyslav-p-lviv/komirka/main/ct/komirka.sh)"
 ```
 
 Інші змінні: `var_ctid`, `var_hostname`, `var_cpu`, `var_ram`, `var_storage`, `var_template_storage`, `var_bridge`, `var_port`, `var_password`, `var_backup_dir`.
@@ -38,7 +38,7 @@ var_auto=1 var_ip=192.168.1.50/24 var_gateway=192.168.1.1 var_disk=10 \
 
 ```bash
 apt install -y curl
-mkdir komirka && curl -fsSL https://github.com/IsolRock45/komirka/archive/refs/heads/main.tar.gz | tar xz -C komirka --strip-components=1
+mkdir komirka && curl -fsSL https://github.com/rostyslav-p-lviv/komirka/archive/refs/heads/main.tar.gz | tar xz -C komirka --strip-components=1
 bash komirka/install.sh
 ```
 
@@ -114,7 +114,7 @@ KOMIRKA_DATA=./data venv/bin/uvicorn app.main:app --reload
 
 Щоб оновлення дійшло до встановлених копій, зміни `VERSION` в `app/config.py` і залий у гілку `main`.
 
-Зробив форк? Заміни `IsolRock45/komirka` у `ct/komirka.sh`, `install.sh` та `README.md`.
+Зробив форк? Заміни `rostyslav-p-lviv/komirka` у `ct/komirka.sh`, `install.sh` та `README.md`.
 
 ## Ліцензія
 
