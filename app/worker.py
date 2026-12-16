@@ -14,6 +14,27 @@ MAX_ATTEMPTS = 6
 ITEM_GAP = 12  # секунд між позиціями списку, щоб не впертися в безкоштовний ліміт
 
 
+# Що саме робиться зараз: для екрана прогресу. Лише в пам'яті, після перезапуску черга почне крок спочатку.
+_now = {"id": None, "stage": "", "note": "", "since": 0.0}
+_done = 0  # скільки чернеток оброблено, відколи черга востаннє була порожня
+
+
+def stage(text, note=""):
+    _now.update(stage=text, note=note)
+
+
+def progress():
+    n = dict(_now)
+    return {"id": n["id"], "stage": n["stage"], "note": n["note"],
+            "seconds": int(time.time() - n["since"]) if n["id"] else 0, "done": _done}
+
+
+def asking(what):
+    def tell(label, err):
+        stage(f"{what} ({label.replace('Gemini gemini-', 'Gemini ')})", f"{err} Пробую наступну модель." if err else "")
+    return tell
+
+
 def pause_left():
     return max(0, int(pause_until - time.time()))
 
@@ -31,16 +52,19 @@ def process(d, st, cats):
         im.save(b, "JPEG", quality=88)
         image = b.getvalue()
     if d["kind"] == "list":
+        stage("Готую скріншоти" if data.get("shots") else "Готую текст")
         shots = [t for x in data.get("shots", []) for t in files.shot_tiles(x)]
-        items, who = ai.ask(st, ai.list_prompt(d["input"], bool(shots)), shots, ai.clean_list)
+        items, who = ai.ask(st, ai.list_prompt(d["input"], bool(shots)), shots, ai.clean_list,
+                            asking("ШІ читає замовлення"))
         return data, who, items
     site, page, note = data.get("site", ""), None, ""
     ims = [image] if image else ()
     query, card = d["input"], None
     if site and image and not shop.is_page(site):  # на фото ще треба прочитати маркування, щоб було що шукати
-        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], True), ims, ai.clean_card)
+        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], True), ims, ai.clean_card, asking("ШІ розпізнає фото"))
         query = card["marking"] or card["name"]
     if site:
+        stage(f"Шукаю товар на {shop.host(site)}")
         try:
             page = shop.find(site, query)
         except shop.ShopError as e:
@@ -51,7 +75,8 @@ def process(d, st, cats):
     if page or card is None:
         if not (page or d["input"] or image):
             raise ai.AIError(note + " Вкажи назву деталі.")
-        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], bool(image), page), ims, ai.clean_card)
+        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], bool(image), page), ims, ai.clean_card,
+                           asking("ШІ заповнює картку"))
     if page and not card["page_match"]:
         note, page = f"На сайті {shop.host(site)} знайшлася інша деталь, тому сторінку не використано.", None
     old = (data.pop("source", None) or {}).get("url")
@@ -73,15 +98,17 @@ def process(d, st, cats):
 
 def step():
     """Один крок черги. Повертає True, якщо була робота."""
-    global pause_until
+    global pause_until, _done
     if pause_left():
         return False
     with db.tx() as c:
         d = c.execute("SELECT * FROM drafts WHERE status='queued' ORDER BY kind='item', id LIMIT 1").fetchone()
         if not d:
+            _done = 0
             return False
         c.execute("UPDATE drafts SET status='working' WHERE id=?", (d["id"],))
         st, cats = db.settings(c), parts.categories(c)
+    _now.update(id=d["id"], stage="Починаю", note="", since=time.time())
     up = {"status": "ready", "error": ""}
     kids = None
     try:
@@ -109,6 +136,9 @@ def step():
                                json.dumps({"buy": k["buy"], "card": {"name": k["name"]}, **({"site": site} if site else {})}, ensure_ascii=False)))
         else:
             c.execute(f"UPDATE drafts SET {','.join(k + '=?' for k in up)} WHERE id=?", (*up.values(), d["id"]))
+    _now.update(id=None, stage="", note="")
+    if kids is None and up["status"] != "queued":
+        _done += 1
     if kids is not None:  # скріншоти більше не потрібні, на них можуть бути особисті дані
         for x in files.of_draft(d):
             files.remove(x)

@@ -43,20 +43,58 @@ $$("select[data-level]").forEach(s => {
   });
 });
 
-// чекаємо на ШІ: оновлюємо сторінку, коли стан черги зміниться
-if ($("[data-poll]")) {
-  let first = null;
+// прогрес ШІ: на сторінках чернеток докладно, на решті — плашка внизу
+if (document.body.dataset.busy !== undefined) {
+  const box = $("[data-progress]"), pill = $("#ai-pill"), one = box?.dataset.for;
+  const clock = s => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  const set = (el, t) => { if (el && el.textContent !== t) el.textContent = t; };
+  let first = null, d = null, at = 0, finished = false, lost = 0;
+  const draw = () => {
+    if (!d || finished) return;
+    const gone = Math.round((Date.now() - at) / 1000), wait = Math.max(0, d.wait - gone), run = d.now.id !== null;
+    const secs = d.now.seconds + gone, mine = !one || String(d.now.id) === one, pos = one ? d.queue.indexOf(+one) : 0;
+    let stage = run && mine ? d.now.stage : wait ? "Ліміт ШІ вичерпано, чекаю" : one && pos >= 0 ? "У черзі" : "Пауза між запитами, щоб не вичерпати ліміт";
+    let note = run && mine ? d.now.note : wait ? "Черга продовжиться сама." : one && pos > 0 ? "Попереду чернеток: " + pos : "";
+    if (run && mine && secs >= 60) note = (note + " Це довше, ніж зазвичай. Якщо модель не відповість за 2 хвилини, запит піде до наступної, а якщо її немає, тут з'явиться помилка.").trim();
+    if (lost > 2) { stage = "Немає зв'язку із сервером"; note = "Пробую ще раз. Чернетки на сервері не втрачено."; }
+    const time = lost > 2 ? "" : run && mine ? clock(secs) : wait ? clock(wait) : "", many = !one && d.total > 1;
+    for (const r of [box, pill]) if (r) { set($("[data-stage]", r), stage); set($("[data-time]", r), time); }
+    if (pill && !box) pill.hidden = false;
+    if (!box) return;
+    set($("[data-note]", box), (many ? `Оброблено ${d.now.done} з ${d.total}. ` : "") + note);
+    const bar = $("[data-bar]", box);
+    bar.classList.toggle("run", run || !wait);
+    if (many) {
+      bar.setAttribute("aria-valuemax", d.total); bar.setAttribute("aria-valuenow", d.now.done);
+      bar.classList.add("part"); bar.style.setProperty("--p", Math.max(3, 100 * d.now.done / d.total) + "%");
+    }
+    $$("[data-draft]").forEach(li => {
+      const id = +li.dataset.draft, n = d.queue.indexOf(id);
+      if (id === d.now.id) set($("[data-status]", li), "обробляється, " + clock(secs));
+      else if (n >= 0) set($("[data-status]", li), "у черзі, " + (n + 1));
+      li.classList.toggle("active", id === d.now.id);
+    });
+  };
   const tick = async () => {
     try {
       const r = await fetch("/api/drafts");
-      if (r.ok) {
-        const s = (await r.json()).state;
-        if (first === null) first = s; else if (s !== first) return location.reload();
+      if (r.status === 401) return location.reload();
+      if (!r.ok) throw 0;
+      d = await r.json(); at = Date.now(); lost = 0;
+      if (first === null) first = d.state;
+      if (box && d.state !== first) return location.reload();
+      set($("#draft-count"), String(d.drafts));
+      if (!d.busy) {
+        if (box) return location.reload();
+        finished = true; pill.hidden = false; pill.classList.add("end");
+        set($("[data-stage]", pill), "ШІ закінчив." + (d.ready ? ` Чекають перевірки: ${d.ready}.` : "") + (d.failed ? ` Не вдалося: ${d.failed}.` : ""));
+        set($("[data-time]", pill), "");
+        return;
       }
-    } catch {}
-    setTimeout(tick, 2000);
+    } catch { lost++; }
+    draw(); setTimeout(tick, 2000);
   };
-  tick();
+  setInterval(draw, 1000); tick();
 }
 
 // органайзер: поділ на комірки за бажанням

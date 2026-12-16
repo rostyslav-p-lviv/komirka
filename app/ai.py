@@ -120,13 +120,15 @@ def chain(st):
     return out
 
 
-def ask(st, prompt, images=(), check=None):
+def ask(st, prompt, images=(), check=None, tell=None):
     """Пробує моделі по черзі. Повертає (дані, назва моделі)."""
     providers = chain(st)
     if not providers:
         raise AIError("Не задано ключ ШІ. Додай його в налаштуваннях.")
     errs, waits = [], []
     for label, fn, key, model in providers:
+        if tell:
+            tell(label, errs[-1] if errs else "")
         try:
             data = parse_json(fn(key, model, prompt, images))
             return (check(data) if check else data), label

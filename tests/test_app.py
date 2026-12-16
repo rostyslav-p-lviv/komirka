@@ -309,7 +309,7 @@ def test_ai_order_screenshots(cl, monkeypatch):
     drain()
     d = one("SELECT id FROM drafts WHERE kind='list'")[0]
     t = cl.get(f"/drafts/{d}").text
-    assert "Замовлення не розібрано" in t and "Спробувати ще раз" in t and "data-poll" not in t
+    assert "Замовлення не розібрано" in t and "Спробувати ще раз" in t and "data-progress" not in t
     cl.post(f"/drafts/{d}/delete")
     assert set(config.FILES.iterdir()) == before
 
@@ -433,6 +433,28 @@ def test_site_in_drafts(cl, monkeypatch, store):
         assert cl.get(f"/drafts/{d[0]}").status_code == 200
         cl.post(f"/drafts/{d[0]}/delete")
     assert cl.get("/drafts").status_code == 200
+
+
+def test_progress(cl, monkeypatch):
+    keys()
+    seen = []
+
+    def h(r):
+        seen.append(cl.get("/api/drafts").json())
+        return gem(CARD) if len(seen) > 1 else httpx.Response(500, text="x")
+    mock(monkeypatch, h)
+    cl.post("/add", data={"kind": "name", "names": "BME280\nLM2596\nMT3608"})
+    assert "data-busy" in cl.get("/").text and "ai-pill" in cl.get("/locations").text
+    drain()
+    a, b, c = seen[0], seen[1], seen[2]
+    assert a["busy"] == 3 and a["total"] == 3 and len(a["queue"]) == 2 and "ШІ заповнює картку (Gemini" in a["now"]["stage"]
+    assert "помилка 500" in b["now"]["note"] and b["now"]["id"] == a["now"]["id"]  # видно перехід на другу модель
+    assert c["now"]["done"] == 1 and c["total"] == 3 and c["now"]["note"] == ""
+    end = cl.get("/api/drafts").json()
+    assert end["busy"] == 0 and end["now"]["id"] is None and end["total"] == 0 and end["ready"] == 3
+    assert "data-busy" not in cl.get("/").text
+    for d in db.connect().execute("SELECT id FROM drafts").fetchall():
+        cl.post(f"/drafts/{d[0]}/delete")
 
 
 def test_ai_limit_requeues_then_errors(cl, monkeypatch):

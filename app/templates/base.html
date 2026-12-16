@@ -11,7 +11,7 @@
 <script src="/static/theme.js?v={{ VERSION }}"></script>
 <script src="/static/app.js?v={{ VERSION }}" defer></script>
 </head>
-<body>
+<body{% if ai_busy %} data-busy{% endif %}>
 {% macro ic(n) %}<svg class="ic" aria-hidden="true"><use href="/static/icons.svg#{{ n }}"/></svg>{% endmacro %}
 {% block shell %}
 <header class="top">
@@ -22,12 +22,13 @@
   </form>
   <nav class="nav" aria-label="Розділи">
     {% for key, href, text, icon in [('parts','/','Деталі','chip'),('locations','/locations','Місця','drawers'),('add','/add','Додати','plus'),('drafts','/drafts','Чернетки','draft'),('labels','/labels','Етикетки','label'),('settings','/settings','Налаштування','gear')] %}
-    <a href="{{ href }}" class="n-{{ key }}" {% if nav|default('')==key %}aria-current="page"{% endif %}>{{ ic(icon) }}<span{% if key=='settings' %} class="long"{% endif %}>{{ text }}</span>{% if key=='settings' %}<span class="short" aria-hidden="true">Налашт.</span>{% endif %}{% if key=='drafts' and draft_count %}<b class="count">{{ draft_count }}</b>{% endif %}</a>
+    <a href="{{ href }}" class="n-{{ key }}" {% if nav|default('')==key %}aria-current="page"{% endif %}>{{ ic(icon) }}<span{% if key=='settings' %} class="long"{% endif %}>{{ text }}</span>{% if key=='settings' %}<span class="short" aria-hidden="true">Налашт.</span>{% endif %}{% if key=='drafts' and draft_count %}<b class="count" id="draft-count">{{ draft_count }}</b>{% endif %}</a>
     {% endfor %}
   </nav>
 </header>
 {% if backup_error %}<a class="alarm" href="/backup">Резервна копія не створюється: {{ backup_error }}</a>{% endif %}
 {% if flash %}<p class="flash {{ flash.kind }}" role="status">{{ flash.text }}</p>{% endif %}
+{% if ai_busy %}<a class="pill" id="ai-pill" href="/drafts" hidden><span class="spin" aria-hidden="true"></span><span role="status" data-stage>ШІ працює</span><span data-time aria-hidden="true"></span></a>{% endif %}
 <main>{% block main %}{% endblock %}</main>
 {% endblock %}
 </body>

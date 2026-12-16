@@ -1,11 +1,15 @@
 {% extends "base.html" %}{% import "_m.html" as m with context %}{% block title %}Чернетки — Комірка{% endblock %}
 {% block main %}
-<div class="head"><h1>Чернетки</h1>{% if busy %}<span class="dim">У черзі: {{ busy }}{% if wait %}. Ліміт ШІ, продовжу через {{ wait }} с{% endif %}</span>{% endif %}</div>
+<div class="head"><h1>Чернетки</h1></div>
+{% if busy %}<div class="prog" data-progress><p class="prog-top"><b role="status" data-stage>ШІ працює</b><span data-time aria-hidden="true"></span></p>
+<div class="bar" data-bar role="progressbar" aria-label="Обробка чернеток" aria-valuemin="0"><i></i></div>
+<p class="dim" data-note></p>
+<p class="dim">Можна перейти в інший розділ або закрити сторінку: робота триває на сервері й не зіб'ється.</p></div>{% endif %}
 {% if not rows %}<div class="blank"><p>Чернеток немає. Вони з'являються, коли ШІ заповнює картки, і чекають на твою перевірку.</p><p><a class="btn main" href="/add">Додати деталі</a></p></div>{% else %}
 {% if busy and not has_ai %}<p class="flash err">Немає ключа ШІ. <a href="/settings">Додати ключ</a></p>{% endif %}
-<ul class="parts drafts" {% if busy %}data-poll{% endif %}>{% for d in rows %}<li>
+<ul class="parts drafts">{% for d in rows %}<li data-draft="{{ d.id }}">
 <a class="pic" href="/drafts/{{ d.id }}" tabindex="-1" aria-hidden="true">{% if d.photo %}<img src="/files/{{ d.photo|thumb }}" alt="">{% else %}{{ m.ic('draft') }}{% endif %}</a>
 <div class="what"><a href="/drafts/{{ d.id }}">{{ d.title }}</a><p>{% if d.data.buy %}{% if d.data.buy.qty %}<span>{{ d.data.buy.qty }} шт.</span>{% endif %}{% if d.data.buy.price is not none %}<span>{{ d.data.buy.price|money }} {{ d.data.buy.currency }}</span>{% endif %}{% endif %}{% if d.part_id %}<span>доповнення наявної картки</span>{% endif %}{% if d.status=='error' %}<span class="bad">{{ d.error }}</span>{% endif %}</p></div>
-<div class="where">{{ {'queued':'у черзі','working':'заповнюється','ready':'чекає перевірки','error':'не вдалося'}[d.status] }}</div>
+<div class="where" data-status>{{ {'queued':'у черзі','working':'обробляється','ready':'чекає перевірки','error':'не вдалося'}[d.status] }}</div>
 <div class="num"><form method="post" action="/drafts/{{ d.id }}/delete" data-confirm="Видалити чернетку «{{ d.title }}»?"><button class="x" aria-label="Видалити чернетку">×</button></form></div></li>{% endfor %}</ul>{% endif %}
 {% endblock %}

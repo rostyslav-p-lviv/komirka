@@ -127,9 +127,14 @@ def index(request: Request):
 
 @router.get("/api/drafts")
 def state():
+    now = worker.progress()
     with db.tx() as c:
         rows = c.execute("SELECT id,status FROM drafts ORDER BY id").fetchall()
-    return {"state": " ".join(f"{r[0]}:{r[1]}" for r in rows), "wait": worker.pause_left()}
+        queue = [r[0] for r in c.execute("SELECT id FROM drafts WHERE status='queued' ORDER BY kind='item', id")]
+    busy = sum(r[1] in ("queued", "working") for r in rows)
+    return {"state": " ".join(f"{r[0]}:{r[1]}" for r in rows), "wait": worker.pause_left(), "now": now, "queue": queue,
+            "busy": busy, "total": now["done"] + busy, "drafts": len(rows), "ready": sum(r[1] == "ready" for r in rows),
+            "failed": sum(r[1] == "error" for r in rows)}
 
 
 def similar(c, card):
