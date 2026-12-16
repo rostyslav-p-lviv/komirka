@@ -4,7 +4,7 @@ set -euo pipefail
 SRC="$(cd "$(dirname "$0")" && pwd)"
 APP=/opt/komirka
 DATA=/var/lib/komirka
-REPO="${KOMIRKA_REPO:-IsolRock45/komirka}"
+REPO="${KOMIRKA_REPO:-rostyslav-p-lviv/komirka}"
 UNIT=/etc/systemd/system/komirka.service
 # Під час оновлення зберігаємо порт, вибраний раніше
 PORT="${PORT:-$(sed -n 's/^ExecStart=.* --port \([0-9]*\).*/\1/p' "$UNIT" 2>/dev/null || true)}"
