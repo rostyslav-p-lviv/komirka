@@ -85,6 +85,7 @@ label.inl{display:flex;align-items:center;color:var(--text)}label.inl input[type
 table{border-collapse:collapse;width:100%}th{text-align:left;font-weight:400;color:var(--dim)}td,th{padding:.4rem .8rem .4rem 0;border-bottom:1px solid var(--line);vertical-align:top}.scheme{max-width:100%;border-radius:6px;background:#fff}
 summary{cursor:pointer;min-height:44px;padding:.6rem 0}.buy{border-top:1px solid var(--line)}.buy summary{display:grid;grid-template-columns:6.5rem minmax(0,1fr) 5rem 10rem 10rem;gap:1rem;list-style:none}.buy summary::-webkit-details-marker{display:none}.buy[open]{padding-bottom:1rem}.r{text-align:right}.buy summary:hover{color:var(--acc)}
 .add-buy{border-top:1px solid var(--line)}.add-buy summary{color:var(--acc)}.add-buy form>button{margin-top:1rem}
+.refill summary{color:var(--acc)}.refill form{display:flex;gap:.6rem;align-items:flex-end;flex-wrap:wrap}.refill label,.again label{flex:1 1 16rem;margin:0}.again{display:flex;gap:.6rem;align-items:flex-end;flex-wrap:wrap;flex:1 1 100%;max-width:860px}
 /* форма */
 .sheet{max-width:860px}fieldset{border:0;padding:0;margin:0 0 1.75rem;min-width:0}legend{font-weight:600;font-size:1.1rem;padding:0;margin-bottom:.2rem}
 .fs{border-top:1px solid var(--line)}.fs>summary{font-weight:600;font-size:1.05rem}.fs[open]{padding-bottom:1.25rem}.narrow .fs:last-of-type{border-bottom:1px solid var(--line)}

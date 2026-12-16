@@ -2,9 +2,10 @@ import json
 
 from fastapi import APIRouter, Depends, Request
 
-from . import db, files, parts, search, web, worker
+from . import db, files, parts, search, shop, web, worker
 
 router = APIRouter()
+MAX_SHOTS, MAX_TILES = 10, 30
 
 
 def has_key(c):
@@ -12,11 +13,21 @@ def has_key(c):
     return bool(st["gemini_key"] or st["openrouter_key"])
 
 
+def sites(c):
+    return json.loads(db.settings(c)["sites"])
+
+
+def remember(c, site):
+    if site:
+        h = shop.host(site)
+        db.set_settings(c, sites=json.dumps([h] + [x for x in sites(c) if x != h][:14], ensure_ascii=False))
+
+
 @router.get("/add")
 def add_page(request: Request, loc: int | None = None, way: str = "name"):
     with db.tx() as c:
         from . import locations
-        return_ctx = {"locs": locations.tree(c), "has_ai": has_key(c)}
+        return_ctx = {"locs": locations.tree(c), "has_ai": has_key(c), "sites": sites(c)}
     return web.render(request, "add.html", loc=loc, way=way if way in ("name", "photo", "list") else "name",
                       nav="add", **return_ctx)
 
@@ -28,41 +39,69 @@ def add(request: Request, f=Depends(web.form)):
     back = f"/add?way={kind if kind in ('name', 'photo', 'list') else 'name'}" + (f"&loc={loc}" if loc else "")
     made, saved = [], []
     try:
+        site = shop.clean_site(web.s(f, "site", 1000))
         with db.tx() as c:
             if loc and not c.execute("SELECT 1 FROM locations WHERE id=?", (loc,)).fetchone():
                 loc = None
-            ins = lambda k, text, photo="": made.append(c.execute(
-                "INSERT INTO drafts(kind,input,photo,location_id) VALUES(?,?,?,?)", (k, text, photo, loc)).lastrowid)
+            remember(c, site)
+            pack = lambda at, **kw: json.dumps({**({"site": at} if at else {}), **kw}, ensure_ascii=False)
+            ins = lambda k, text, photo="", at="", **kw: made.append(c.execute(
+                "INSERT INTO drafts(kind,input,photo,location_id,data) VALUES(?,?,?,?,?)",
+                (k, text, photo, loc, pack(at, **kw))).lastrowid)
             if kind == "name":
-                for line in [x.strip() for x in web.s(f, "names", 6000).splitlines() if x.strip()][:50]:
-                    ins("name", line[:300])
+                lines = [x.strip() for x in web.s(f, "names", 20000).splitlines() if x.strip()][:50]
+                many = shop.only_host(site) if len(lines) > 1 else site
+                for line in lines:
+                    if line.lower().startswith(("http://", "https://")):  # посилання на товар замість назви
+                        ins("name", "", at=shop.clean_site(line))
+                    else:
+                        ins("name", line[:300], at=many)
+                if not lines and site and shop.is_page(site):
+                    ins("name", "", at=site)
             elif kind == "photo":
                 hint = web.s(f, "hint", 300)
-                for up in (web.uploads(f, "photos") + web.uploads(f, "camera"))[:30]:
+                ups = (web.uploads(f, "photos") + web.uploads(f, "camera"))[:30]
+                many = shop.only_host(site) if len(ups) > 1 else site
+                for up in ups:
                     st = files.save_image(files.read_upload(up))
                     saved.append(st)
-                    ins("photo", hint, st)
+                    ins("photo", hint, st, at=many)
             elif kind == "list":
                 t = web.s(f, "text", 40000)
-                if t:
-                    ins("list", t)
-    except files.BadFile as e:
+                ups = web.uploads(f, "shots")
+                if len(ups) > MAX_SHOTS:
+                    raise files.BadFile(f"За раз можна додати до {MAX_SHOTS} скріншотів.")
+                tiles = 0
+                for up in ups:
+                    st, n = files.save_shot(files.read_upload(up))
+                    saved.append(st)
+                    tiles += n
+                if tiles > MAX_TILES:
+                    raise files.BadFile("Скріншоти разом задовгі. Розділи замовлення на кілька разів.")
+                if t or saved:
+                    ins("list", t, at=site, shots=saved)
+    except (files.BadFile, shop.ShopError) as e:
         for x in saved:
             files.remove(x)
         return web.go(request, back, str(e), "err")
     if not made:
-        return web.go(request, back, "Немає що обробляти: введи назву, додай фото або встав текст.", "err")
+        return web.go(request, back, "Немає що обробляти: введи назву, додай фото, скріншот або текст.", "err")
     worker.wake.set()
     return web.go(request, f"/drafts/{made[0]}" if len(made) == 1 and kind != "list" else "/drafts")
 
 
 @router.post("/parts/{pid}/refill")
-def refill(request: Request, pid: int):
+def refill(request: Request, pid: int, f=Depends(web.form)):
+    try:
+        site = shop.clean_site(web.s(f, "site", 1000))
+    except shop.ShopError as e:
+        return web.go(request, f"/parts/{pid}", str(e), "err")
     with db.tx() as c:
+        remember(c, site)
         p = web.need(c.execute("SELECT name,marking FROM parts WHERE id=?", (pid,)).fetchone())
         c.execute("DELETE FROM drafts WHERE part_id=?", (pid,))
-        did = c.execute("INSERT INTO drafts(kind,input,part_id) VALUES('refill',?,?)",
-                        (f"{p['name']} {p['marking']}".strip(), pid)).lastrowid
+        did = c.execute("INSERT INTO drafts(kind,input,part_id,data) VALUES('refill',?,?,?)",
+                        (f"{p['marking']} {p['name']}".strip(), pid, json.dumps({"site": site} if site else {}))).lastrowid
     worker.wake.set()
     return web.go(request, f"/drafts/{did}")
 
@@ -70,9 +109,10 @@ def refill(request: Request, pid: int):
 def view(r):
     d = dict(r)
     d["data"] = json.loads(d["data"])
-    d["title"] = (d["data"].get("card") or {}).get("name") or d["input"][:120] or "Фото"
+    d["title"] = (d["data"].get("card") or {}).get("name") or d["input"][:120] or (
+        "Фото" if d["photo"] else shop.host(d["data"].get("site", "")) or "Чернетка")
     if d["kind"] == "list":
-        d["title"] = "Список замовлення"
+        d["title"] = "Замовлення зі скріншота" if d["data"].get("shots") else "Список замовлення"
     return d
 
 
@@ -111,10 +151,11 @@ def show(request: Request, did: int):
         if not r:
             return web.go(request, "/drafts")
         d = view(r)
-        if d["status"] in ("queued", "working"):
+        if d["status"] in ("queued", "working") or d["kind"] == "list":
             return web.render(request, "draft_wait.html", d=d, wait=worker.pause_left(), nav="drafts")
         card, buy = d["data"].get("card") or {}, d["data"].get("buy") or {}
-        ctx = parts.form_ctx(c)
+        ctx = {**parts.form_ctx(c), "sites": sites(c)}
+        src = (d["data"].get("source") or {}).get("url", "")
         cat = next((k for k in ctx["cats"] if k["name"].lower() == card.get("category", "").lower()), None)
         if d["part_id"]:
             p = parts.load(c, d["part_id"])
@@ -124,6 +165,8 @@ def show(request: Request, did: int):
             have = {x["name"].lower() for x in p["params"]}
             p["params"] += [x for x in card.get("params", []) if x["name"].lower() not in have]
             p["pins"] = p["pins"] or card.get("pins", [])
+            if src and src not in p["links"].split():
+                p["links"] = f"{p['links']}\n{src}".strip()
             p["tags"] = list(dict.fromkeys(p["tags"] + card.get("tags", [])))
             action, title, sim = f"/parts/{d['part_id']}/edit", "Перевір доповнення", []
         else:
@@ -131,6 +174,7 @@ def show(request: Request, did: int):
             p = {**parts.EMPTY, **{k: v for k, v in card.items() if k in parts.EMPTY}, "category_id": cat and cat["id"],
                  "qty_mode": mode, "stock": [{"location_id": d["location_id"], "qty": buy.get("qty") or 1, "level": "many"}]}
             p["name"] = p["name"] or d["input"][:200]
+            p["links"] = src
             action, title, sim = "/parts/new", "Перевір чернетку", similar(c, {**card, "name": p["name"]})
     return web.render(request, "part_form.html", p=p, draft=d, buy=buy, action=action, title=title, similar=sim,
                       nav="drafts", **ctx)
@@ -156,9 +200,25 @@ def merge(request: Request, did: int, pid: int):
 
 
 @router.post("/drafts/{did}/retry")
-def retry(request: Request, did: int):
+def retry(request: Request, did: int, f=Depends(web.form)):
+    try:
+        site = shop.clean_site(web.s(f, "site", 1000))
+    except shop.ShopError as e:
+        return web.go(request, f"/drafts/{did}", str(e), "err")
     with db.tx() as c:
-        c.execute("UPDATE drafts SET status='queued',attempts=0,error='' WHERE id=? AND status IN ('error','ready')", (did,))
+        r = web.need(c.execute("SELECT data FROM drafts WHERE id=?", (did,)).fetchone())
+        data = json.loads(r["data"])
+        if "site" in f:
+            b, old = data.get("buy"), data.pop("site", "")
+            if b and old and b.get("seller") == shop.host(old):
+                b["seller"] = ""
+            if site:
+                data["site"] = site
+                remember(c, site)
+            else:
+                data.pop("site_note", None)
+        c.execute("UPDATE drafts SET status='queued',attempts=0,error='',data=? WHERE id=? AND status IN ('error','ready')",
+                  (json.dumps(data, ensure_ascii=False), did))
     worker.wake.set()
     return web.go(request, f"/drafts/{did}")
 
@@ -166,8 +226,8 @@ def retry(request: Request, did: int):
 @router.post("/drafts/{did}/delete")
 def delete(request: Request, did: int):
     with db.tx() as c:
-        r = c.execute("SELECT photo FROM drafts WHERE id=?", (did,)).fetchone()
+        r = c.execute("SELECT photo,data FROM drafts WHERE id=?", (did,)).fetchone()
         c.execute("DELETE FROM drafts WHERE id=?", (did,))
-    if r:
-        files.remove(r["photo"])
+    for x in files.of_draft(r) if r else ():
+        files.remove(x)
     return web.go(request, "/drafts", "Чернетку видалено.")

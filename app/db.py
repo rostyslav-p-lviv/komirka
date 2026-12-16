@@ -137,7 +137,7 @@ DEFAULTS = {
     "base_url": "", "label_w": "40", "label_h": "26",
     "gemini_key": "", "gemini_model": "gemini-3.8-flash", "gemini_model2": "gemini-3.5-flash-lite",
     "openrouter_key": "", "openrouter_model": "openrouter/free",
-    "gemini_models": "[]", "openrouter_models": "[]",
+    "sites": "[]", "gemini_models": "[]", "openrouter_models": "[]",
     "backup_enabled": "0", "backup_time": "03:30", "backup_dir": "", "backup_keep": "14",
     "backup_last_ok": "", "backup_last_error": "", "backup_last_try": "",
 }

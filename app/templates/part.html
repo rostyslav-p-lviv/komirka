@@ -15,8 +15,8 @@
   <ul class="stocks">{% for s in p.stock %}<li>{% if s.location_id %}{{ m.code(s.location_id, s.code) }}<span>{{ s.path }}</span>{% else %}<span class="dim">Місце не вказано</span>{% endif %}{{ m.stock(s, p.qty_mode) }}</li>{% endfor %}
   {% if p.qty_mode=='exact' and p.stock|length>1 %}<li class="sum"><span>Разом</span><b><span data-total>{{ p.qty }}</span> шт.</b></li>{% endif %}</ul>
   <div class="row"><a class="btn main" href="/parts/{{ p.id }}/edit">Редагувати</a>
-  {% if has_ai %}<form method="post" action="/parts/{{ p.id }}/refill"><button>Доповнити через ШІ</button></form>{% endif %}
   <form method="post" action="/parts/{{ p.id }}/delete" data-confirm="Видалити «{{ p.name }}» разом із фото й історією покупок?"><button class="danger">Видалити</button></form></div>
+  {% if has_ai %}<details class="refill"><summary>Доповнити через ШІ</summary><form method="post" action="/parts/{{ p.id }}/refill">{{ m.site_field(sites, site, 'Сайт або сторінка товару, необов\'язково') }}<button>Заповнити порожні поля</button></form></details>{% endif %}
 </div></div>
 
 <div class="duo">

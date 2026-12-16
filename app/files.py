@@ -1,5 +1,6 @@
 """Завантажені файли: зображення перекодовуються, PDF перевіряється за сигнатурою."""
 import io
+import json
 import re
 import uuid
 
@@ -43,6 +44,56 @@ def save_image(data, max_side=2000):
         th = bg
     th.save(config.FILES / f"t_{stored.rsplit('.', 1)[0]}.jpg", quality=82)
     return stored
+
+
+SHOT_W, TILE_H, OVERLAP = 1600, 1600, 160
+
+
+def save_shot(data):
+    """Скріншот замовлення. Висоту не зменшуємо: на довгих скріншотах інакше не прочитати текст.
+    Повертає (ім'я файлу, скільки частин піде до ШІ)."""
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(data)))
+        im.load()
+    except Exception:
+        raise BadFile("Не вдалося прочитати скріншот. Підходять JPG, PNG і WebP.")
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        bg = Image.new("RGB", im.size, "white")
+        bg.paste(im, mask=im.getchannel("A"))
+        im = bg
+    im = im.convert("RGB")
+    if im.width > SHOT_W:
+        im = im.resize((SHOT_W, max(1, round(im.height * SHOT_W / im.width))), Image.LANCZOS)
+    if im.height > 30000:
+        raise BadFile("Скріншот задовгий. Розділи його на кілька.")
+    stored = f"{uuid.uuid4().hex}.jpg"
+    im.save(config.FILES / stored, quality=90)
+    return stored, len(tile_tops(im.height))
+
+
+def tile_tops(h):
+    tops = [0]
+    while tops[-1] + TILE_H < h:
+        tops.append(tops[-1] + TILE_H - OVERLAP)
+    return tops
+
+
+def shot_tiles(stored):
+    """Частини скріншота згори вниз, із перекриттям, щоб рядок на межі не загубився."""
+    with Image.open(config.FILES / stored) as im:
+        out = []
+        for y in tile_tops(im.height):
+            b = io.BytesIO()
+            im.crop((0, y, im.width, min(im.height, y + TILE_H))).save(b, "JPEG", quality=88)
+            out.append(b.getvalue())
+    return out
+
+
+def of_draft(row):
+    """Усі файли чернетки: фото деталі та скріншоти замовлення."""
+    shots = json.loads(row["data"] or "{}").get("shots") or []
+    return [x for x in [row["photo"], *shots] if x]
 
 
 def save_pdf(data):

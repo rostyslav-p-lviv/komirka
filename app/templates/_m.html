@@ -40,3 +40,5 @@
 <label>Примітка<input name="{{ pre }}note" value="{{ b.note or '' }}"></label>
 </div>
 {% endmacro %}
+
+{% macro site_field(sites, value='', label='Сайт, де замовляв') %}<label>{{ label }}<input name="site" list="sites" value="{{ value }}" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="arduino.ua або посилання на сторінку товару"></label><datalist id="sites">{% for s in sites %}<option value="{{ s }}">{% endfor %}</datalist>{% endmacro %}

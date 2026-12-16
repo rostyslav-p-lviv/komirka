@@ -4,6 +4,7 @@
 {% set card = draft.data.card if draft and draft.data.card else {} %}
 <div class="head"><h1>{{ title }}</h1>{% if draft and draft.provider %}<span class="dim">Заповнив {{ draft.provider }}</span>{% endif %}</div>
 {% if draft %}
+ {% if draft.data.source %}<p>Заповнено передусім зі сторінки <a href="{{ draft.data.source.url }}" target="_blank" rel="noopener noreferrer">{{ draft.data.source.title }}</a>. Перевір, що це саме твоя деталь.</p>{% elif draft.data.site_note %}<p class="flash err">{{ draft.data.site_note }} ШІ заповнив картку зі своїх знань. Можеш вставити посилання на сторінку товару внизу й запитати ще раз.</p>{% endif %}
  {% if draft.status=='error' %}<p class="flash err">ШІ не заповнив картку. {{ draft.error }} Можна заповнити вручну або спробувати ще раз.</p>{% else %}
  <div class="check"><p><b>Звір із datasheet перед підключенням:</b> напругу живлення, логічні рівні та розпіновку. ШІ може помилитися.</p>{% if card.warnings %}<ul>{% for w in card.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
  {% for s in similar|default([]) %}{% if loop.first %}<div class="same"><p><b>Схоже, така деталь уже є.</b> Можна додати {{ 'цю покупку' if buy else 'кількість' }} до наявної картки.</p>{% endif %}
@@ -63,5 +64,5 @@
 <div class="row savebar"><button class="main">Зберегти деталь</button>{% if draft and not draft.part_id and draft_count > 1 %}<button name="then" value="next">Зберегти й наступна</button>{% endif %}
 <a class="btn" href="{{ '/parts/%d'|format(p.id) if p.id else ('/drafts' if draft else '/') }}">{{ 'Пізніше' if draft else 'Скасувати' }}</a></div>
 </form>
-{% if draft %}<div class="row"><form method="post" action="/drafts/{{ draft.id }}/retry"><button>Запитати ШІ ще раз</button></form><form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Видалити цю чернетку?"><button class="danger">Видалити чернетку</button></form></div>{% endif %}
+{% if draft %}<div class="row"><form class="again" method="post" action="/drafts/{{ draft.id }}/retry">{{ m.site_field(sites, draft.data.source.url if draft.data.source else draft.data.site|default('')) }}<button>Запитати ШІ ще раз</button></form><form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Видалити цю чернетку?"><button class="danger">Видалити чернетку</button></form></div>{% endif %}
 {% endblock %}

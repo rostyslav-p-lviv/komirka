@@ -8,14 +8,18 @@
 {% if not has_ai %}<p class="flash err">Ключ ШІ ще не додано, тож картки не заповняться самі. <a href="/settings">Додати ключ</a> або <a href="/parts/new{{ '?loc=%d'|format(loc) if loc }}">заповнити вручну</a>.</p>{% endif %}
 <form method="post" action="/add" enctype="multipart/form-data"><input type="hidden" name="kind" value="{{ way }}">
 {% if way=='name' %}
-<label>Назва або маркування<textarea name="names" rows="4" required autofocus placeholder="BME280&#10;ESP32-C3 SuperMini&#10;Sonoff Mini R4"></textarea></label><p class="dim">Кілька деталей пиши з нового рядка: для кожної буде своя чернетка.</p>
+<label>Назва або маркування<textarea name="names" rows="4" autofocus placeholder="BME280&#10;ESP32-C3 SuperMini&#10;Sonoff Mini R4"></textarea></label><p class="dim">Кілька деталей пиши з нового рядка: для кожної буде своя чернетка. Замість назви можна вставити посилання на товар.</p>
 {% elif way=='photo' %}
 <label class="only-touch shot">{{ m.ic('camera') }} Зняти камерою<input type="file" name="camera" accept="image/*" capture="environment"></label>
 <label>Вибрати фото<input type="file" name="photos" accept="image/jpeg,image/png,image/webp" multiple></label><p class="dim">Одне фото — одна деталь. Знімай так, щоб читався напис на мікросхемі або платі.</p>
 <label>Підказка для ШІ, якщо є<input name="hint" placeholder="понижувальний модуль, купував як LM2596"></label>
 {% else %}
-<label>Текст замовлення або чека<textarea name="text" rows="12" required placeholder="Скопіюй сторінку замовлення і встав сюди"></textarea></label><p class="dim">Прибери з тексту ім'я, адресу й телефон: він піде до сервісу ШІ. Для кожного товару з'явиться чернетка з ціною та продавцем.</p>
+<label>Скріншоти замовлення<input type="file" name="shots" accept="image/jpeg,image/png,image/webp" multiple data-paste></label>
+<p class="dim">Можна вибрати до 10 скріншотів одного замовлення, зокрема довгі з прокруткою. На комп'ютері скріншот можна вставити просто сюди через Ctrl+V.</p>
+<label>Або текст замовлення чи чека<textarea name="text" rows="6" placeholder="Скопіюй сторінку замовлення і встав сюди"></textarea></label>
+<p class="dim">Обріж зі скріншота або прибери з тексту ім'я, адресу й телефон: усе піде до сервісу ШІ. Для кожного товару з'явиться чернетка з ціною та продавцем, а скріншоти після розбору видаляться.</p>
 {% endif %}
+{{ m.site_field(sites) }}<p class="dim">Необов'язково. Додаток знайде товар на цьому сайті, і ШІ заповнить картку передусім звідти. Якщо не знайде, візьме дані зі своїх знань.</p>
 <label>Куди покласти<select name="location_id">{{ m.locopts(locs, loc) }}</select></label>
 <button class="main">Заповнити через ШІ</button></form>
 </div>{% endblock %}

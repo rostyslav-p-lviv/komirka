@@ -78,6 +78,28 @@ if (picks.length) {
   $("#all").onclick = set(true); $("#none").onclick = set(false); n();
 }
 
+// попередній перегляд вибраних фото
+$$("input[type=file]").forEach(i => i.addEventListener("change", () => {
+  i.nextElementSibling?.classList.contains("prev") && i.nextElementSibling.remove();
+  const im = [...i.files].filter(f => f.type.startsWith("image/"));
+  if (!im.length) return;
+  const d = document.createElement("div"); d.className = "thumbs prev";
+  im.forEach(f => { const x = new Image(); x.src = URL.createObjectURL(f); x.alt = ""; d.append(x); });
+  i.after(d);
+}));
+
+// скріншот із буфера обміну: додаємо до вже вибраних
+const paste = $("[data-paste]");
+if (paste) document.addEventListener("paste", e => {
+  const im = [...(e.clipboardData?.files || [])].filter(f => /^image\/(png|jpeg|webp)$/.test(f.type));
+  if (!im.length) return;
+  e.preventDefault();
+  const t = new DataTransfer();
+  [...paste.files, ...im].forEach(f => t.items.add(f));
+  paste.files = t.files;
+  paste.dispatchEvent(new Event("change"));
+});
+
 // форма деталі
 const form = $("#part-form");
 if (form) {
@@ -117,15 +139,6 @@ if (form) {
   };
   cat.addEventListener("change", () => applyCat(true));
   if (cat.value) applyCat(false);
-  // попередній перегляд вибраних фото
-  $$("input[type=file]", form).forEach(i => i.addEventListener("change", () => {
-    i.nextElementSibling?.classList.contains("prev") && i.nextElementSibling.remove();
-    const im = [...i.files].filter(f => f.type.startsWith("image/"));
-    if (!im.length) return;
-    const d = document.createElement("div"); d.className = "thumbs prev";
-    im.forEach(f => { const x = new Image(); x.src = URL.createObjectURL(f); x.alt = ""; d.append(x); });
-    i.after(d);
-  }));
   // надсилаємо через fetch, щоб помилка не стирала введене
   let dirty = false;
   form.addEventListener("input", () => dirty = true);

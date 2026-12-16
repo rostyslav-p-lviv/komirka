@@ -4,7 +4,7 @@ import logging
 import threading
 import time
 
-from . import ai, config, db, files, parts
+from . import ai, config, db, files, parts, shop
 
 log = logging.getLogger("komirka")
 wake = threading.Event()
@@ -31,9 +31,43 @@ def process(d, st, cats):
         im.save(b, "JPEG", quality=88)
         image = b.getvalue()
     if d["kind"] == "list":
-        items, who = ai.ask(st, ai.LIST + d["input"], check=ai.clean_list)
+        shots = [t for x in data.get("shots", []) for t in files.shot_tiles(x)]
+        items, who = ai.ask(st, ai.list_prompt(d["input"], bool(shots)), shots, ai.clean_list)
         return data, who, items
-    card, who = ai.ask(st, ai.card_prompt(cats, d["input"], bool(image)), image, ai.clean_card)
+    site, page, note = data.get("site", ""), None, ""
+    ims = [image] if image else ()
+    query, card = d["input"], None
+    if site and image and not shop.is_page(site):  # на фото ще треба прочитати маркування, щоб було що шукати
+        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], True), ims, ai.clean_card)
+        query = card["marking"] or card["name"]
+    if site:
+        try:
+            page = shop.find(site, query)
+        except shop.ShopError as e:
+            note = str(e)
+        except Exception as e:  # чужа сторінка може бути якою завгодно: це не привід втрачати чернетку
+            log.exception("Сайт %s", site)
+            note = f"Сторінку на {shop.host(site)} прочитати не вдалося ({type(e).__name__})."
+    if page or card is None:
+        if not (page or d["input"] or image):
+            raise ai.AIError(note + " Вкажи назву деталі.")
+        card, who = ai.ask(st, ai.card_prompt(cats, d["input"], bool(image), page), ims, ai.clean_card)
+    if page and not card["page_match"]:
+        note, page = f"На сайті {shop.host(site)} знайшлася інша деталь, тому сторінку не використано.", None
+    old = (data.pop("source", None) or {}).get("url")
+    data.pop("site_note", None)
+    if page:
+        data["source"] = {"url": page["url"], "title": page["title"]}
+    elif note:
+        data["site_note"] = note
+    if site and not d["part_id"]:  # де замовляли, вже відомо: підставляємо в покупку
+        b = data["buy"] = data.get("buy") or {"qty": None, "price": None, "price_for": "total", "currency": "UAH",
+                                              "seller": "", "date": "", "url": ""}
+        b["seller"] = b["seller"] or shop.host(site)
+        if page and b["url"] in ("", old):
+            b["url"] = page["url"]
+        elif b["url"] and b["url"] == old:
+            b["url"] = ""
     return {**data, "card": card}, who, None
 
 
@@ -66,12 +100,18 @@ def step():
         if kids is not None:
             # список міг бути видалений, поки ШІ працював
             if c.execute("DELETE FROM drafts WHERE id=?", (d["id"],)).rowcount:
+                site = json.loads(d["data"]).get("site", "")
+                if len(kids) > 1:  # одна сторінка товару не підходить для кількох товарів
+                    site = shop.only_host(site)
                 for k in kids:
                     c.execute("INSERT INTO drafts(kind,input,location_id,data) VALUES('item',?,?,?)",
                               (k["original"] or k["name"], d["location_id"],
-                               json.dumps({"buy": k["buy"], "card": {"name": k["name"]}}, ensure_ascii=False)))
+                               json.dumps({"buy": k["buy"], "card": {"name": k["name"]}, **({"site": site} if site else {})}, ensure_ascii=False)))
         else:
             c.execute(f"UPDATE drafts SET {','.join(k + '=?' for k in up)} WHERE id=?", (*up.values(), d["id"]))
+    if kids is not None:  # скріншоти більше не потрібні, на них можуть бути особисті дані
+        for x in files.of_draft(d):
+            files.remove(x)
     if d["kind"] == "item":
         stop.wait(0 if not any(x[0].startswith("Gemini") for x in ai.chain(st)) else ITEM_GAP)
     return True

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import ai, auth, backup, config, db, labels, main, search, worker
+from app import ai, auth, backup, config, db, labels, main, search, shop, worker
 
 worker.start = lambda: None  # у тестах чергу крутимо вручну
 worker.ITEM_GAP = 0
@@ -273,6 +273,166 @@ def test_ai_list_fallback_and_merge(cl, monkeypatch):
     cl.post(f"/drafts/{d['id']}/merge/{pid}")
     assert one("SELECT sum(qty) FROM stock WHERE part_id=?", pid)[0] == q + 2
     assert one("SELECT unit FROM purchases WHERE part_id=?", pid)[0] == pytest.approx(60.2)
+
+
+def test_ai_order_screenshots(cl, monkeypatch):
+    keys()
+    items = {"items": [{"name": "MT3608", "original": "5PCS MT3608", "qty": 5, "price": 98, "price_for": "total", "currency": "UAH"}]}
+    is_list = lambda r: "скріншоти сторінки замовлення" in json.loads(r.content)["contents"][0]["parts"][-1]["text"]
+    calls = mock(monkeypatch, lambda r: gem(items if is_list(r) else CARD))
+    b = io.BytesIO()
+    Image.new("RGB", (1080, 7000), "white").save(b, "PNG")  # довгий скріншот із прокруткою
+    before = set(config.FILES.iterdir())
+    up = lambda n: [("shots", (f"{k}.png", b.getvalue() if k == 0 else png(), "image/png")) for k in range(n)]
+    cl.post("/add", data={"kind": "list", "text": ""}, files=up(2))
+    d = one("SELECT * FROM drafts WHERE kind='list'")
+    shots = json.loads(d["data"])["shots"]
+    assert len(shots) == 2 and "Розбираю замовлення" in cl.get(f"/drafts/{d['id']}").text
+    z = zipfile.ZipFile(io.BytesIO(cl.post("/backup/download").content)).namelist()
+    assert all(f"files/{x}" in z for x in shots)
+    drain()
+    parts = json.loads(calls[0].content)["contents"][0]["parts"]
+    ims = [Image.open(io.BytesIO(__import__("base64").b64decode(p["inline_data"]["data"]))).size for p in parts[:-1]]
+    assert ims[:5] == [(1080, 1600)] * 4 + [(1080, 1240)] and len(ims) == 6  # ширина збережена, текст читабельний
+    assert set(config.FILES.iterdir()) == before  # скріншоти видалено
+    k = one("SELECT * FROM drafts WHERE kind='item' ORDER BY id DESC")
+    assert k["status"] == "ready" and json.loads(k["data"])["buy"]["price"] == 98
+    cl.post(f"/drafts/{k['id']}/delete")
+    # забагато, биті та порожні
+    for f in (up(11), [("shots", ("a.png", b"x", "image/png"))], None):
+        r = cl.post("/add", data={"kind": "list", "text": ""}, files=f)
+        assert "flash err" in r.text
+    assert set(config.FILES.iterdir()) == before and not one("SELECT 1 FROM drafts WHERE kind='list'")
+    # помилка: можна повторити або видалити разом зі скріншотами
+    mock(monkeypatch, lambda r: gem({"items": []}))
+    cl.post("/add", data={"kind": "list"}, files=up(1))
+    drain()
+    d = one("SELECT id FROM drafts WHERE kind='list'")[0]
+    t = cl.get(f"/drafts/{d}").text
+    assert "Замовлення не розібрано" in t and "Спробувати ще раз" in t and "data-poll" not in t
+    cl.post(f"/drafts/{d}/delete")
+    assert set(config.FILES.iterdir()) == before
+
+
+HOME = """<html><head><title>Крамниця</title></head><body><nav><a href="/c/dcdc">MT3608 та інші DC-DC</a></nav>
+<form action="/index.php" method="get"><input type="hidden" name="route" value="product/search"><input type="text" name="search"></form>
+<form action="/login" method="post"><input name="q"></form></body></html>"""
+RESULTS = """<html><body><a href="/c/dcdc">MT3608 та інші DC-DC</a><a href="/korpus-mt3608"><img alt="Корпус для модуля MT3608 білий пластиковий"></a>
+<a href="/mt3608"><img src=x alt=""></a><a href="/mt3608">Модуль MT3608</a><a href="/cart?add=MT3608">MT3608 купити</a>
+<a href="https://evil.com/mt3608">MT3608</a><a href="/lm2596">LM2596</a></body></html>"""
+PRODUCT = """<html><head><meta charset="windows-1251"><title>Модуль MT3608 підвищувальний</title>
+<script type="application/ld+json">{"@type":"Product","name":"MT3608","sku":"77","offers":{"price":45}}</script></head>
+<body><header>Кошик</header><script>var secret=1</script><h1>Модуль MT3608</h1><table><tr><td>Вхідна напруга</td><td>2-24 В</td></tr>
+<tr><td>Вихідна напруга</td><td>5-28 В</td></tr></table>""" + "<p>Опис модуля для живлення.</p>" * 12 + "</body></html>"
+
+
+@pytest.fixture
+def store(monkeypatch):
+    seen = []
+
+    def h(r):
+        seen.append(str(r.url))
+        html = lambda t, enc="utf-8": httpx.Response(200, content=t.encode(enc), headers={"content-type": "text/html"})
+        if r.url.host == "closed.ua":
+            return httpx.Response(403)
+        if r.url.host == "jump.ua":
+            return httpx.Response(302, headers={"location": "http://192.168.0.1/admin"})
+        return {"/": html(HOME), "/index.php": html(RESULTS if r.url.params.get("search") else ""),
+                "/mt3608": html(PRODUCT, "windows-1251")}.get(r.url.path, httpx.Response(404))
+    monkeypatch.setattr(shop, "client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
+
+    class S:
+        @staticmethod
+        def getaddrinfo(name, *a, **k):
+            ip = name if name[0].isdigit() else "93.184.215.14"
+            return [(0, 0, 0, "", (ip, 443))]
+        SOCK_STREAM = 1
+    monkeypatch.setattr(shop, "socket", S)
+    shop._searches.clear()
+    return seen
+
+
+def test_shop_find(store):
+    pg = shop.find("https://shop.ua/", "5PCS MT3608 DC-DC Step Up")
+    assert pg["url"] == "https://shop.ua/mt3608" and "Вхідна напруга" in pg["text"] and "2-24 В" in pg["text"]
+    assert "secret" not in pg["text"] and "Кошик" not in pg["text"] and "45" not in pg["text"]
+    assert any("route=product%2Fsearch&search=MT3608" in u for u in store)
+    assert not any("evil.com" in u or "cart" in u for u in store)
+    assert shop.find("https://shop.ua/mt3608", "")["title"] == "Модуль MT3608 підвищувальний"
+    for site, q, msg in (("https://shop.ua/", "BME280", "не знайдено"), ("https://closed.ua/", "MT3608", "не пускає"),
+                         ("https://jump.ua/", "MT3608", "домашньої мережі")):
+        with pytest.raises(shop.ShopError, match=msg):
+            shop.find(site, q)
+
+
+@pytest.mark.parametrize("v,out", [("Arduino.ua", "https://arduino.ua/"), ("https://www.a.com/x?id=1#z", "https://www.a.com/x?id=1"),
+                                   ("", ""), ("крамниця.укр", "https://крамниця.укр/")])
+def test_clean_site(v, out):
+    assert shop.clean_site(v) == out
+
+
+@pytest.mark.parametrize("v", ["192.168.0.1", "localhost", "ftp://a.com", "a.com:8080", "просто слова", "http://u:p@a.com", "http://[::1]/"])
+def test_clean_site_bad(v):
+    with pytest.raises(shop.ShopError):
+        shop.clean_site(v)
+
+
+def test_site_in_drafts(cl, monkeypatch, store):
+    keys()
+    card = {**CARD, "name": "Модуль MT3608", "marking": "MT3608", "page_match": True}
+    items = {"items": [{"name": "MT3608", "qty": 5, "price": 98}, {"name": "BME280", "qty": 1, "seller": "Інший"}]}
+    text = lambda r: json.loads(r.content)["contents"][0]["parts"][-1]["text"]
+    calls = mock(monkeypatch, lambda r: gem(items if '"items"' in text(r) else card))
+    add = lambda files=None, **kw: cl.post("/add", data=kw, files=files, follow_redirects=False).headers["location"]
+    # за назвою
+    u = add(kind="name", names="MT3608", site="shop.ua")
+    drain()
+    assert "головне джерело" in text(calls[-1]) and "2-24 В" in text(calls[-1])
+    t = cl.get(u).text
+    assert "Заповнено передусім зі сторінки" in t and 'value="https://shop.ua/mt3608"' in t and 'value="shop.ua"' in t
+    assert 'value="shop.ua"' in cl.get("/add").text  # сайт запам'ятався
+    # не знайдено: картка все одно є, з поясненням; повтор із точним посиланням
+    u2 = add(kind="name", names="XT60", site="shop.ua")
+    drain()
+    assert "цю деталь не знайдено" in cl.get(u2).text
+    cl.post(u2 + "/retry", data={"site": "https://shop.ua/mt3608"})
+    drain()
+    t = cl.get(u2).text
+    assert "Заповнено передусім зі сторінки" in t and "не знайдено" not in t
+    # лише посилання, без назви
+    for kw in ({"names": "https://shop.ua/mt3608"}, {"names": "", "site": "https://shop.ua/mt3608"}):
+        u3 = add(kind="name", **kw)
+        drain()
+        assert "Модуль MT3608" in cl.get(u3).text
+        cl.post(u3 + "/delete")
+    # сторінка про іншу деталь
+    card["page_match"] = False
+    cl.post(u2 + "/retry", data={"site": "shop.ua/mt3608"})
+    drain()
+    assert "інша деталь" in cl.get(u2).text
+    card["page_match"] = True
+    # фото: спершу читаємо маркування, тоді шукаємо
+    n = len(calls)
+    u4 = add(files=[("photos", ("a.png", png(), "image/png"))], kind="photo", site="shop.ua")
+    drain()
+    assert len(calls) == n + 2 and "2-24 В" in text(calls[-1]) and "2-24 В" not in text(calls[-2])
+    # замовлення: сайт передається кожному товару, відомий продавець лишається
+    add(kind="list", text="замовлення", site="https://shop.ua/order/55")
+    drain()
+    ks = [json.loads(r[0]) for r in db.connect().execute("SELECT data FROM drafts WHERE kind='item' ORDER BY id DESC LIMIT 2")][::-1]
+    assert ks[0]["site"] == "https://shop.ua/" and ks[0]["buy"]["seller"] == "shop.ua" and ks[0]["source"]["url"].endswith("/mt3608")
+    assert ks[1]["buy"]["seller"] == "Інший" and "site_note" in ks[1]
+    # доповнення наявної картки
+    pid = part(cl, name="Модуль", marking="MT3608")
+    assert "Сайт вкажи як" in cl.post(f"/parts/{pid}/refill", data={"site": "???"}).text
+    u5 = cl.post(f"/parts/{pid}/refill", data={"site": "shop.ua"}, follow_redirects=False).headers["location"]
+    drain()
+    assert "https://shop.ua/mt3608</textarea>" in cl.get(u5).text
+    assert "Сайт вкажи як" in cl.post("/add", data={"kind": "name", "names": "a", "site": "192.168.0.1"}).text
+    for d in db.connect().execute("SELECT id FROM drafts").fetchall():
+        assert cl.get(f"/drafts/{d[0]}").status_code == 200
+        cl.post(f"/drafts/{d[0]}/delete")
+    assert cl.get("/drafts").status_code == 200
 
 
 def test_ai_limit_requeues_then_errors(cl, monkeypatch):

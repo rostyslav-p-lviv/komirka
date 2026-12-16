@@ -43,8 +43,9 @@ def make_zip(dest: Path):
             dst.execute(f"DELETE FROM settings WHERE key IN ({','.join('?' * len(PRIVATE))})", PRIVATE)
             dst.commit()
             dst.execute("VACUUM")
+            dst.row_factory = sqlite3.Row
             names = {r[0] for r in dst.execute("SELECT stored FROM files")} | {
-                r[0] for r in dst.execute("SELECT photo FROM drafts WHERE photo<>''")}
+                x for r in dst.execute("SELECT photo,data FROM drafts") for x in files.of_draft(r)}
             count = dst.execute("SELECT count(*) FROM parts").fetchone()[0]
         finally:
             src.close()
@@ -196,7 +197,8 @@ def restore(path: Path):
                         new.backup(live)
                     finally:
                         live.close()
-                    used = {r[0] for r in new.execute("SELECT stored FROM files UNION SELECT photo FROM drafts")}
+                    used = {r[0] for r in new.execute("SELECT stored FROM files")}
+                    used |= {x for r in new.execute("SELECT photo,data FROM drafts") for x in files.of_draft(r)}
                     used |= {files.thumb(x) for x in used if x and not x.endswith(".pdf")}
                     for x in config.FILES.iterdir():
                         if files.STORED_RE.match(x.name) and x.name not in used:

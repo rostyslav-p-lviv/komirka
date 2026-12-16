@@ -1,5 +1,7 @@
 {% extends "base.html" %}{% block title %}ШІ працює — Комірка{% endblock %}
-{% block main %}<div class="blank" data-poll>{% if d.photo %}<img class="waitpic" src="/files/{{ d.photo|thumb }}" alt="Фото деталі">{% endif %}
-<h1>Заповнюю картку: {{ d.title }}</h1>
+{% block main %}<div class="blank" {{ "data-poll" if d.status!="error" }}>{% if d.photo %}<img class="waitpic" src="/files/{{ d.photo|thumb }}" alt="Фото деталі">{% endif %}
+{% if d.status=='error' %}<h1>Замовлення не розібрано</h1><p>{{ d.error }}</p>
+<div class="row"><form method="post" action="/drafts/{{ d.id }}/retry"><button class="main">Спробувати ще раз</button></form><form method="post" action="/drafts/{{ d.id }}/delete" data-confirm="Видалити це замовлення з черги?"><button class="danger">Видалити</button></form><a class="btn" href="/drafts">Усі чернетки</a></div></div>{% else %}
+<h1>{{ 'Розбираю замовлення' if d.kind=='list' else 'Заповнюю картку: ' ~ d.title }}</h1>
 {% if d.error %}<p>{{ d.error }} Черга продовжиться сама{% if wait %} приблизно через {{ wait }} с{% endif %}.</p>{% else %}<p>Зазвичай це до хвилини. Сторінку можна закрити, чернетка нікуди не подінеться.</p>{% endif %}
-<p class="row"><a class="btn" href="/add">Додати ще</a><a class="btn" href="/drafts">Усі чернетки</a></p></div>{% endblock %}
+<p class="row"><a class="btn" href="/add">Додати ще</a><a class="btn" href="/drafts">Усі чернетки</a></p></div>{% endif %}{% endblock %}

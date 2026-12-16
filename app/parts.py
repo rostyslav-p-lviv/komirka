@@ -259,8 +259,12 @@ def show(request: Request, pid: int):
         if b["unit"] is not None and (b["currency"] not in best or b["unit"] < best[b["currency"]]["unit"]):
             best[b["currency"]] = b
     p["qty"] = sum(s["qty"] for s in p["stock"])
+    from .drafts import sites
+    with db.tx() as c:
+        ctx["sites"] = sites(c)
+    site = next((b["url"] for b in p["purchases"] if b["url"]), "")
     last = next((b for b in p["purchases"] if b["unit"] is not None and b["date"]), None)
-    return web.render(request, "part.html", p=p, best=best, last=last, has_ai=has_ai, nav="parts", **ctx)
+    return web.render(request, "part.html", p=p, best=best, last=last, has_ai=has_ai, site=site, nav="parts", **ctx)
 
 
 @router.get("/parts/{pid}/edit")
