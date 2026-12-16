@@ -68,25 +68,10 @@ if ! as_app venv/bin/python -m app.cli has-password; then
   fi
 fi
 
-cat > /usr/local/bin/komirka-update <<EOF
-#!/usr/bin/env bash
-# Оновити Комірку з GitHub. --force перевстановлює навіть ту саму версію.
-set -euo pipefail
-[ "\$(id -u)" = 0 ] || { echo "Запусти від root."; exit 1; }
-URL="\${KOMIRKA_URL:-https://github.com/$REPO/archive/refs/heads/main.tar.gz}"
-T="\$(mktemp -d)"; trap 'rm -rf "\$T"' EXIT
-echo "Перевіряю нову версію"
-python3 -c 'import shutil,sys,urllib.request as u; shutil.copyfileobj(u.urlopen(sys.argv[1], timeout=60), open(sys.argv[2], "wb"))' "\$URL" "\$T/k.tgz" \\
-  || { echo "Не вдалося завантажити \$URL"; exit 1; }
-mkdir "\$T/src"; tar xzf "\$T/k.tgz" -C "\$T/src" --strip-components=1
-ver() { sed -n 's/^VERSION = "\(.*\)"/\1/p' "\$1/app/config.py"; }
-NEW="\$(ver "\$T/src")"; OLD="\$(ver $APP)"
-[ -n "\$NEW" ] || { echo "В архіві немає Комірки."; exit 1; }
-if [ "\$NEW" = "\$OLD" ] && [ "\${1:-}" != "--force" ]; then echo "Уже встановлено останню версію: \$OLD"; exit 0; fi
-echo "Оновлюю \$OLD -> \$NEW"
-KOMIRKA_REPO="$REPO" bash "\$T/src/install.sh"
-EOF
-chmod 755 /usr/local/bin/komirka-update
+# Через новий файл і mv: попередня команда update саме виконується, переписувати її на місці не можна
+sed "s#^REPO = .*#REPO = \"$REPO\"#" "$SRC/update.py" > /usr/local/bin/komirka-update.new
+chmod 755 /usr/local/bin/komirka-update.new
+mv -f /usr/local/bin/komirka-update.new /usr/local/bin/komirka-update
 # Посилання в /usr/bin: у сеансі pct enter теки /usr/local/bin може не бути в PATH
 ln -sfn /usr/local/bin/komirka-update /usr/bin/komirka-update
 ln -sfn /usr/local/bin/komirka-password /usr/bin/komirka-password

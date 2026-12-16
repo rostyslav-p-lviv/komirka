@@ -38,6 +38,7 @@ KOMIRKA_DATA=./data venv/bin/uvicorn app.main:app --reload
 | `app/auth.py`, `app/files.py`, `app/web.py` | пароль і сеанси, зображення, спільне для сторінок |
 | `ct/komirka.sh` | створення контейнера, запускається на хості Proxmox |
 | `install.sh` | встановлення й оновлення всередині контейнера |
+| `update.py` | команда `update`: вибір версії, повернення на старішу |
 
 ## Шлях чернетки
 
@@ -58,6 +59,8 @@ KOMIRKA_DATA=./data venv/bin/uvicorn app.main:app --reload
 
 Видалені деталі лишаються в `parts` із датою в `deleted`, тому кожен запит до деталей має враховувати `deleted=''`. Кожна зміна `stock` має записуватися через `history.record`.
 
+Для кожної нової схеми допиши в `DOWN` (`update.py`), як повернути базу на крок назад, інакше `update` не зможе перейти на старішу версію. Це перевіряє тест.
+
 Копії зі старіших версій оновлюються під час відновлення, з новіших — відхиляються.
 
 ## Новий сервіс ШІ
@@ -73,11 +76,11 @@ KOMIRKA_DATA=./data venv/bin/uvicorn app.main:app --reload
 
 ## Випуск версії
 
-1. Зміни `VERSION` у `app/config.py`: без цього `update` не побачить нової версії.
+1. Зміни `VERSION` у `app/config.py`: без цього `update` не побачить нової версії. Список версій для вибору теж береться з комітів, що змінюють цей файл, тому окремий коміт на кожну версію.
 2. Допиши [CHANGELOG.md](../CHANGELOG.md).
 3. Запусти тести й `shellcheck install.sh ct/komirka.sh`.
 4. Залий у `main`.
 
 ## Форк
 
-Заміни `rostyslav-p-lviv/komirka` у `ct/komirka.sh`, `install.sh`, `app/shop.py` та документації. У вже встановлених контейнерах один раз запусти `install.sh` з нового репозиторію: адреса для `update` записується під час встановлення.
+Заміни `rostyslav-p-lviv/komirka` у `ct/komirka.sh`, `install.sh`, `update.py`, `app/shop.py` та документації. У вже встановлених контейнерах один раз запусти `install.sh` з нового репозиторію: адреса для `update` записується під час встановлення.
