@@ -26,7 +26,8 @@ def remember(c, site):
 def add_page(request: Request, loc: int | None = None, way: str = "name"):
     with db.tx() as c:
         from . import locations
-        return_ctx = {"locs": locations.tree(c), "has_ai": has_key(c), "sites": sites(c)}
+        return_ctx = {"locs": locations.tree(c), "has_ai": has_key(c), "sites": sites(c),
+                      "left": llm.left_today(db.settings(c))}
     return web.render(request, "add.html", loc=loc, way=way if way in ("name", "photo", "list") else "name",
                       nav="add", **return_ctx)
 

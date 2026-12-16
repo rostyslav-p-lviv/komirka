@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
 
-from . import config, db, files, search, web
+from . import config, db, files, quota, search, web
 
 router = APIRouter()
 MARKER = ".komirka"
@@ -197,6 +197,7 @@ def restore(path: Path):
                         new.backup(live)
                     finally:
                         live.close()
+                    quota.forget()
                     used = {r[0] for r in new.execute("SELECT stored FROM files")}
                     used |= {x for r in new.execute("SELECT photo,data FROM drafts") for x in files.of_draft(r)}
                     used |= {files.thumb(x) for x in used if x and not x.endswith(".pdf")}

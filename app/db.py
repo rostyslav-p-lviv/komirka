@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 from . import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -52,6 +52,13 @@ CREATE TABLE drafts(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT 
   location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL, data TEXT NOT NULL DEFAULT '{}',
   error TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
   created TEXT NOT NULL DEFAULT (datetime('now')));
+"""
+
+SCHEMA_2 = """
+CREATE TABLE ai_usage(day TEXT NOT NULL, pid TEXT NOT NULL, mid TEXT NOT NULL, req INTEGER NOT NULL, tin INTEGER NOT NULL,
+  tout INTEGER NOT NULL, units REAL NOT NULL, PRIMARY KEY(day, pid, mid));
+CREATE TABLE ai_quota(pid TEXT NOT NULL, mid TEXT NOT NULL, kind TEXT NOT NULL, lim REAL NOT NULL, rest REAL NOT NULL,
+  reset INTEGER NOT NULL, at INTEGER NOT NULL, exact INTEGER NOT NULL, PRIMARY KEY(pid, mid, kind));
 """
 
 # назва, режим кількості, чи це пристрій (протокол/прошивка/де встановлено), параметри
@@ -107,14 +114,15 @@ def migrate(c):
     if v > SCHEMA_VERSION:
         raise RuntimeError("База створена новішою версією додатка. Онови додаток.")
     if v == 0:
-        c.executescript("BEGIN;" + SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
+        c.executescript("BEGIN;" + SCHEMA + SCHEMA_2 + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
         for i, (name, mode, dev, params) in enumerate(CATEGORIES):
             cid = c.execute("INSERT INTO categories(name,qty_mode,device,sort) VALUES(?,?,?,?)",
                             (name, mode, dev, i)).lastrowid
             c.executemany("INSERT INTO category_params(category_id,name,sort) VALUES(?,?,?)",
                           [(cid, p, j) for j, p in enumerate(params)])
         c.commit()
-    # Майбутні зміни схеми: if v < 2: ... PRAGMA user_version=2
+    elif v == 1:
+        c.executescript("BEGIN;" + SCHEMA_2 + "PRAGMA user_version=2;COMMIT;")
 
 
 def init():

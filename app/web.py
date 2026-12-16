@@ -33,6 +33,21 @@ def dmy(s):
         return ""
 
 
+def short(n):
+    """1234 → 1 234, 45678 → 46 тис."""
+    n = round(n)
+    return f"{n / 1e6:.1f} млн".replace(".", ",") if n >= 1e6 else f"{round(n / 1000)} тис." if n >= 10000 else f"{n:,}".replace(",", "\u00a0")
+
+
+def when(ts):
+    """Коли поновиться ліміт: година, якщо сьогодні або завтра, інакше дата."""
+    if not ts:
+        return ""
+    t, now = datetime.fromtimestamp(ts), datetime.now()
+    days = (t.date() - now.date()).days
+    return t.strftime("о %H:%M") if days == 0 else t.strftime("завтра о %H:%M") if days == 1 else t.strftime("%d.%m")
+
+
 def plural(n, one, few, many):
     n = abs(int(n))
     if n % 10 == 1 and n % 100 != 11:
@@ -42,7 +57,7 @@ def plural(n, one, few, many):
     return many
 
 
-templates.env.filters.update(money=money, dmy=dmy, thumb=files.thumb)
+templates.env.filters.update(money=money, dmy=dmy, thumb=files.thumb, short=short, when=when)
 templates.env.globals.update(LEVELS=LEVELS, CONDITIONS=CONDITIONS, PROTOCOLS=PROTOCOLS, FIRMWARES=FIRMWARES,
                              KINDS=KINDS, CURRENCIES=CURRENCIES, VERSION=config.VERSION, plural=plural,
                              host=lambda u: urlsplit(u).netloc.removeprefix("www."))

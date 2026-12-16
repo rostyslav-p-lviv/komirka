@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import auth, backup, config, db, llm, main, search, shop, worker
+from app import auth, backup, config, db, llm, main, quota, search, shop, worker
 
 worker.start = lambda: None  # у тестах чергу крутимо вручну
 import dataclasses
@@ -38,6 +38,10 @@ def cl(raw):
     auth._fails.clear()
     llm.pool.clear()
     llm.stale.clear()
+    with db.tx() as c:
+        c.execute("DELETE FROM ai_usage")
+        c.execute("DELETE FROM ai_quota")
+    quota.forget()
     raw.cookies.clear()
     assert raw.post("/login", data={"password": "секретний-пароль"}, follow_redirects=False).status_code == 303
     with db.tx() as c:  # чернетки попередніх тестів не мають впливати
@@ -587,6 +591,84 @@ def test_daily_refresh_and_gone_model(cl, monkeypatch):
     drain()
     assert one("SELECT status FROM drafts")[0] == "ready"
     wipe(cl)
+
+
+def test_quota_from_headers_and_counting(cl, monkeypatch):
+    keys(groq_key="Q", openrouter_key="O", cloudflare_key="F", cloudflare_account="a" * 32)
+    hd = {"x-ratelimit-limit-requests": "100", "x-ratelimit-remaining-requests": "73", "x-ratelimit-reset-requests": "2h3m4.5s",
+          "x-ratelimit-limit-tokens": "8000", "x-ratelimit-remaining-tokens": "5000", "x-ratelimit-reset-tokens": "450ms"}
+
+    def h(r):
+        if r.url.path.endswith("/key"):
+            return httpx.Response(200, json={"data": {"free_model_daily_requests": {"used": 12, "limit": 50, "remaining": 38}}})
+        if "googleapis" in r.url.host:
+            return httpx.Response(200, json={**gem({"ok": 1}).json(), "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 300}})
+        x = oai({"ok": 1}).json()
+        return httpx.Response(200, json={**x, "usage": {"prompt_tokens": 4000, "completion_tokens": 2000}}, headers=hd if "groq" in r.url.host else {})
+    mock(monkeypatch, h)
+    with db.tx() as c:
+        st = db.settings(c)
+    for pid, mid in (("gemini", "gemini-3.8-flash"), ("gemini", "gemini-3.8-flash"), ("groq", "qwen/qwen3.8-27b"), ("cloudflare", "@cf/qwen/qwen3.8-27b")):
+        llm.call(st, pid, mid, "x", ())
+    llm.check_quota(st)
+    row = lambda p, m, k: next((x["left"], x["lim"], x["exact"]) for x in quota.rows(p, m) if x["kind"] == k)
+    assert row("groq", "qwen/qwen3.8-27b", "day_req") == (73, 100, True)
+    assert row("gemini", "gemini-3.8-flash", "day_req") == (18, 20, False) and quota.used("gemini", "gemini-3.8-flash")[:3] == [2, 2000, 1000]
+    assert row("openrouter", "*", "day_req") == (38, 50, True)
+    left = row("cloudflare", "*", "neurons")
+    assert left[1:] == (10000, False) and round(10000 - left[0]) == round((4000 * .45 + 2000 * 3.2) / 1e6 / .011 * 1000)
+    quota.forget()  # перезапуск: усе зберігається в базі
+    assert row("groq", "qwen/qwen3.8-27b", "day_req") == (73, 100, True) and row("gemini", "gemini-3.8-flash", "day_req")[0] == 18
+    t = cl.get("/settings").text
+    for x in ("73</b> з 100 запитів на день", "≈18</b> з 20", "38</b> з 50", "нейронів на добу", "Сьогодні ще можна заповнити"):
+        assert x in t, x
+    assert "Сьогодні ще можна заповнити" in cl.get("/add").text
+    cl.post("/settings/ai", data={f"{p}_on": "1" for p in db.AI} | {"groq_key": "інший".encode().hex(), "cloudflare_account": "a" * 32})
+    assert row("groq", "qwen/qwen3.8-27b", "day_req") == (100, 100, False)  # новий ключ — новий відлік
+
+
+def test_quota_learns_and_saves_scarce_models(cl, monkeypatch):
+    keys()
+    body = {"error": {"message": "Quota exceeded", "details": [{"violations": [
+        {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaValue": "30"}]}]}}
+    calls = mock(monkeypatch, lambda r: httpx.Response(429, json=body) if "hydrogen" in str(r.url) else gem(CARD))
+    with db.tx() as c:
+        st = db.settings(c)
+    with pytest.raises(llm.CallError):
+        llm.call(st, "gemini", "gemini-4-hydrogen", "x", ())
+    x = quota.main_row("gemini", "gemini-4-hydrogen")
+    assert (x["left"], x["lim"], x["exact"]) == (0, 30, True)
+    assert llm.pool.until("gemini", "gemini-4-hydrogen") > time.time() + 60  # більше не турбуємо до поновлення
+    quota.put("gemini", "gemini-3.8-flash", "day_req", 20, 5, time.time() + 9999)
+    first = lambda n: llm.pool.options(st, n)[0][2] if n else next(m for _, _, m in llm.pool.options(st, 0) if "hydrogen" not in m)
+    assert first(0) == "gemini-3.5-flash-lite"  # звичайна картка не витрачає останніх 5 запитів
+    assert [m for _, _, m in llm.pool.options(st, 1)][:2] == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    # новий день: ліміт пам'ятаємо, залишок повний
+    quota.put("gemini", "gemini-4-hydrogen", "day_req", 30, 0, time.time() - 5)
+    x = quota.main_row("gemini", "gemini-4-hydrogen")
+    assert x["left"] == 30 and not x["exact"] and not quota.blocked_until("gemini", "gemini-4-hydrogen")
+    assert len(calls) == 1
+
+
+def test_gemini_always_keeps_lite(cl):
+    ms = [{"id": f"gemini-{v}", "vision": True, "score": 120 - n} for n, v in enumerate(("4-hydrogen", "3.8-flash", "3.7-flash", "3.6-flash", "3.5-flash", "3.5-flash-lite"))]
+    keys(gemini_list=json.dumps({"at": 1, "models": ms}))
+    with db.tx() as c:
+        assert llm.models_of(db.settings(c), "gemini")[-1]["id"] == "gemini-3.5-flash-lite"
+
+
+def test_mistral_free_mode_is_recognised():
+    with pytest.raises(llm.CallError) as e:
+        llm.check_status(httpx.Response(429, json={"message": "Rate limit exceeded"}, headers={"x-ratelimit-limit-req-minute": "0"}), "M", False)
+    assert e.value.kind == "pay"
+
+
+def test_migration_from_v1(tmp_path):
+    c = db.connect(tmp_path / "old.db")
+    c.executescript(db.SCHEMA + "PRAGMA user_version=1;INSERT INTO parts(name) VALUES('Стара');")
+    db.migrate(c)
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 2 and c.execute("SELECT count(*) FROM ai_usage").fetchone()[0] == 0
+    assert c.execute("SELECT name FROM parts").fetchone()[0] == "Стара"
 
 
 def test_truncated_answer_is_not_a_card(cl, monkeypatch):

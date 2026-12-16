@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import auth, backup, config, db, drafts, labels, llm, locations, parts, web, worker
+from . import auth, backup, config, db, drafts, labels, llm, locations, parts, quota, web, worker
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -139,7 +139,7 @@ def settings_page(request: Request):
         ais.append({"id": pid, "p": p, "key": bool(st[f"{pid}_key"]), "on": st[f"{pid}_on"] == "1", "pin": st[f"{pid}_pin"],
                     "ready": llm.configured(st, pid), "s": llm.pool.status(st, pid), "models": lst.get("models") or [],
                     "list_err": lst.get("err", ""), "at": datetime.fromtimestamp(lst["at"]).strftime("%d.%m %H:%M") if lst.get("at") else ""})
-    return web.render(request, "settings.html", st=st, ais=ais, here=f"{request.url.scheme}://{request.url.netloc}", nav="settings")
+    return web.render(request, "settings.html", st=st, ais=ais, left=llm.left_today(st), here=f"{request.url.scheme}://{request.url.netloc}", nav="settings")
 
 
 @app.post("/settings/ai")
@@ -176,12 +176,16 @@ def settings_ai(request: Request, f=Depends(web.form)):
         st = db.settings(c)
     for pid in changed:
         llm.pool.reset(pid)
+        if kv.get(f"{pid}_key", old[f"{pid}_key"]) != old[f"{pid}_key"]:
+            quota.reset(pid)
     ready = llm.configured(st)
     todo = ready if act in ("test", "models") else [p for p in ready if not st[f"{p}_list"]]
     res = llm.refresh(st, todo)
     with db.tx() as c:
         llm.store_lists(c, res)
         st = db.settings(c)
+    if changed or act != "save":
+        llm.check_quota(st)
     worker.wake.set()
     if act == "test":
         if not ready:

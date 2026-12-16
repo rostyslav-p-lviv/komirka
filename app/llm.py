@@ -10,9 +10,11 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 import httpx
+
+from . import quota
 
 log = logging.getLogger("komirka")
 
@@ -103,7 +105,7 @@ NOT_CHAT = re.compile(r"embed|whisper|tts|guard|moderat|rerank|image|imagen|veo|
                       r"parakeet|orpheus|compound|translat|retriev|parse|detect|bge|lora|sql|aya|r7b|-base$|roleplay|medical|"
                       r"antigravity|deep-research|fugu", re.I)
 SEES = re.compile(r"gemini|gemma-?[34]|qwen-?3\.[5-9]|[-_]vl|vl[-_]|vision|pixtral|mistral-(small|medium|large)|ministral|llama-4|"
-                  r"kimi-k(2\.[5-9]|3)|llava|minicpm-v|muse-spark|internvl|phi-4-multimodal|omni", re.I)
+                  r"kimi-k(2\.[5-9]|3)|llava|minicpm-v|muse-spark|internvl|phi-4-multimodal|omni|openrouter/free", re.I)
 FAMILIES = [(re.compile(rx, re.I), s) for rx, s in (
     (r"kimi-k3", 88), (r"mistral-large", 85), (r"deepseek-v", 84), (r"glm-5", 84), (r"kimi-k2", 82), (r"mistral-medium", 82),
     (r"qwen-?3\.[5-9].*(max|plus|397b|235b|122b)", 85), (r"qwen-?3\.[5-9]", 80), (r"muse-spark", 80), (r"gpt-oss-120b", 74),
@@ -161,6 +163,7 @@ def parse_models(pid, data):
             if task not in ("Text Generation", "Image-Text-to-Text", "Image-to-Text"):
                 continue
             props = {str(x.get("property_id")): str(x.get("value")).lower() for x in m.get("properties") or [] if isinstance(x, dict)}
+            price = next((x.get("value") for x in m.get("properties") or [] if isinstance(x, dict) and x.get("property_id") == "price"), None)
             if props.get("vision") == "true" or task == "Image-Text-to-Text":
                 vision = True
         elif pid == "mistral":
@@ -178,6 +181,12 @@ def parse_models(pid, data):
         s = grade(pid, mid) if mid else None
         if s is not None:
             out.append({"id": mid, "vision": bool(SEES.search(mid)) if vision is None else bool(vision), "score": round(s, 2)})
+            if pid == "cloudflare" and isinstance(price, list):
+                by = {str(x.get("unit", "")).lower(): x.get("price") for x in price if isinstance(x, dict)}
+                io = [next((v for k, v in by.items() if w in k and "cache" not in k and isinstance(v, (int, float))), None)
+                      for w in ("input", "output")]
+                if None not in io:
+                    out[-1]["price"] = io
     uniq = {m["id"]: m for m in out}
     return sorted(uniq.values(), key=lambda m: (-m["score"], m["id"]))[:80]
 
@@ -215,6 +224,8 @@ def models_of(st, pid):
     best = lst[:4]
     if not any(m["vision"] for m in best):
         best += [m for m in lst if m["vision"]][:2]
+    if pid == "gemini" and not any("lite" in m["id"] for m in best):  # у Flash-Lite денний ліміт значно більший
+        best += [m for m in lst if "lite" in m["id"]][:1]
     return best
 
 
@@ -243,6 +254,8 @@ def check_status(r, who, images, code=None):
         raise CallError("large", f"{who}: запит завеликий для цієї моделі.")
     if code == 413:
         raise CallError("large", f"{who}: запит завеликий для цієї моделі.")
+    if code == 429 and r.headers.get("x-ratelimit-limit-req-minute") == "0":
+        raise CallError("pay", f"{who}: на безкоштовному рівні запити не дозволено.")
     if code == 429:
         w = 0.0
         if re.fullmatch(r"\d+(\.\d+)?", r.headers.get("retry-after", "")):
@@ -299,6 +312,8 @@ def call(st, pid, mid, prompt, images, timeout=TIMEOUT):
                 r = h.post(f"{base_of(st, pid)}/chat/completions", headers={**head, "X-Title": "Komirka"}, json=body)
     except (httpx.HTTPError, httpx.InvalidURL) as e:
         raise CallError("net", f"{who}: " + ("не відповів вчасно." if isinstance(e, httpx.TimeoutException) else "немає зв'язку."))
+    quota.note(pid, mid, r, tokens(r) if r.status_code == 200 else None,
+               next((m.get("price") for m in models_of(st, pid) if m["id"] == mid), None) if pid == "cloudflare" else None)
     check_status(r, who, bool(images))
     try:
         j = r.json()
@@ -322,6 +337,16 @@ def call(st, pid, mid, prompt, images, timeout=TIMEOUT):
     if not isinstance(t, str) or not t.strip():
         raise CallError("other", f"{who}: порожня відповідь.")
     return t
+
+
+def tokens(r):
+    try:
+        j = r.json()
+        u = j.get("usage") or j.get("usageMetadata") or {}
+        return (int(u.get("prompt_tokens") or u.get("promptTokenCount") or 0),
+                int(u.get("completion_tokens") or (u.get("candidatesTokenCount") or 0) + (u.get("thoughtsTokenCount") or 0)))
+    except (ValueError, TypeError, AttributeError):
+        return 0, 0
 
 
 def parse_json(t):
@@ -350,10 +375,8 @@ def parse_json(t):
 
 def day_reset(pid):
     """Коли приблизно поновиться денний ліміт."""
-    now = datetime.now(timezone.utc)
     if pid in ("gemini", "cloudflare", "openrouter"):
-        t = now.replace(hour=8 if pid == "gemini" else 0, minute=5, second=0, microsecond=0)  # Gemini — північ у Каліфорнії
-        return (t if t > now else t + timedelta(days=1)).timestamp()
+        return quota.day_reset(pid) + 120
     return time.time() + 3600
 
 
@@ -364,7 +387,7 @@ class Pool:
 
     def clear(self):
         self.busy, self.last, self.cool = set(), {}, {}
-        self.blind, self.used, self.error = set(), {}, {}
+        self.blind, self.error = set(), {}
 
     def reset(self, pid):
         """Ключ або налаштування змінено: забуваємо старі помилки."""
@@ -377,7 +400,7 @@ class Pool:
             self.cond.notify_all()
 
     def until(self, pid, mid):
-        return max(self.cool.get((pid, "*"), (0,))[0], self.cool.get((pid, mid), (0,))[0])
+        return max(self.cool.get((pid, "*"), (0,))[0], self.cool.get((pid, mid), (0,))[0], quota.blocked_until(pid, mid))
 
     def dead(self, pid, mid):
         return any(len(x := self.cool.get((pid, k), ())) == 4 and x[3] in ("auth", "pay", "gone") and x[0] > time.time()
@@ -395,7 +418,8 @@ class Pool:
                     continue
                 if (pid, m["id"]) in skip or images and (not m["vision"] or (pid, m["id"]) in self.blind):
                     continue
-                out.append((m["score"] + p.bonus, pid, m["id"]))
+                # рештки дефіцитних моделей лишаємо для фото й замовлень, а звичайні картки віддаємо іншим
+                out.append((m["score"] + p.bonus - (60 if not images and quota.scarce(pid, m["id"]) else 0), pid, m["id"]))
         return sorted(out, key=lambda x: -x[0])
 
     def reserve(self, st, images=0, best=False, skip=()):
@@ -439,9 +463,6 @@ class Pool:
             self.cool.pop((pid, mid), None)
             self.cool.pop((pid, "*"), None)
             self.error.pop(pid, None)
-            day = datetime.now().date()
-            d, n = self.used.get(pid, (day, 0))
-            self.used[pid] = (day, n + 1 if d == day else 1)
 
     def fail(self, pid, mid, e):
         """Відкладає модель або весь сервіс залежно від причини. True — варто оновити список моделей."""
@@ -466,10 +487,16 @@ class Pool:
         with self.cond:
             now, ms = time.time(), models_of(st, pid)
             free = [m["id"] for m in ms if self.until(pid, m["id"]) <= now]
-            day, n = self.used.get(pid, (None, 0))
+            view = []
+            for m in ms:
+                till = self.until(pid, m["id"])
+                u = quota.used(pid, m["id"])
+                view.append({"id": m["id"], "vision": m["vision"], "ok": till <= now, "till": till, "rows": quota.rows(pid, m["id"]),
+                             "req": u[0], "tok": u[1] + u[2]})
             back = min((self.until(pid, m["id"]) for m in ms), default=0)
             return {"model": (free or [m["id"] for m in ms] or [""])[0], "free": bool(free), "busy": pid in self.busy,
-                    "used": n if day == datetime.now().date() else 0, "error": self.error.get(pid, ""),
+                    "models": view, "shared": quota.rows(pid, "*"), "used": quota.used(pid)[0],
+                    "main": quota.main_row(pid, (free or [ms[0]["id"]])[0]) if ms else None, "error": self.error.get(pid, ""),
                     "back": datetime.fromtimestamp(back).strftime("%d.%m %H:%M") if back > now else ""}
 
 
@@ -567,11 +594,37 @@ def store_lists(c, res):
         stale.discard(pid)
 
 
+def check_quota(st):
+    """OpenRouter повідомляє залишок окремим запитом."""
+    if not configured(st, "openrouter"):
+        return
+    try:
+        with client(httpx.Timeout(15, connect=5)) as h:
+            r = h.get(f"{PROVIDERS['openrouter'].base}/key", headers={"Authorization": f"Bearer {st['openrouter_key']}"})
+        if r.status_code == 200:
+            quota.openrouter(r.json())
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        log.warning("Залишок OpenRouter: %s", type(e).__name__)
+
+
+def left_today(st):
+    """Скільки карток орієнтовно ще можна заповнити сьогодні: (число, чи є сервіси без відомого ліміту)."""
+    xs = [quota.cards_left(p, [m["id"] for m in models_of(st, p)]) for p in configured(st)]
+    return sum(x for x in xs if x is not None), None in xs
+
+
+_checked = 0.0
+
+
 def refresh_due():
     """Раз на добу, після помилки раз на годину; якщо модель зникла — не частіше ніж раз на 10 хвилин."""
     from . import db
     with db.tx() as c:
         st = db.settings(c)
+    global _checked
+    if time.time() - _checked > 600:
+        _checked = time.time()
+        check_quota(st)
     due = []
     for pid in configured(st):
         x = json.loads(st[f"{pid}_list"] or "{}")

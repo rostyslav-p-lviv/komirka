@@ -21,5 +21,5 @@
 {% endif %}
 {{ m.site_field(sites) }}<p class="dim">Необов'язково. Додаток знайде товар на цьому сайті, і ШІ заповнить картку передусім звідти. Якщо не знайде, візьме дані зі своїх знань.</p>
 <label>Куди покласти<select name="location_id">{{ m.locopts(locs, loc) }}</select></label>
-<button class="main">Заповнити через ШІ</button></form>
+<button class="main">Заповнити через ШІ</button>{% if has_ai and (left[0] or left[1]) %}<p class="dim">Сьогодні ще можна заповнити {% if left[0] %}приблизно {{ left[0]|short }} {{ plural(left[0],'картку','картки','карток') }}{% if left[1] %} або більше{% endif %}{% else %}картки: точного ліміту сервіси не повідомляють{% endif %}. <a href="/settings#ai">Ліміти ШІ</a></p>{% elif has_ai %}<p class="dim">Безкоштовні ліміти на сьогодні, схоже, вичерпано. Чернетки почекають у черзі. <a href="/settings#ai">Ліміти ШІ</a></p>{% endif %}</form>
 </div>{% endblock %}
