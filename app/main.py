@@ -1,7 +1,10 @@
 import json
 import logging
 import mimetypes
+import re
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, Request
@@ -10,7 +13,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
 
-from . import ai, auth, backup, config, db, drafts, labels, locations, parts, web, worker
+from . import auth, backup, config, db, drafts, labels, llm, locations, parts, web, worker
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -130,49 +133,67 @@ def logout(request: Request):
 def settings_page(request: Request):
     with db.tx() as c:
         st = db.settings(c)
-    return web.render(request, "settings.html", st=st, g_models=json.loads(st["gemini_models"]),
-                      o_models=json.loads(st["openrouter_models"]), here=f"{request.url.scheme}://{request.url.netloc}",
-                      nav="settings")
+    ais = []
+    for pid, p in llm.PROVIDERS.items():
+        lst = json.loads(st[f"{pid}_list"] or "{}")
+        ais.append({"id": pid, "p": p, "key": bool(st[f"{pid}_key"]), "on": st[f"{pid}_on"] == "1", "pin": st[f"{pid}_pin"],
+                    "ready": llm.configured(st, pid), "s": llm.pool.status(st, pid), "models": lst.get("models") or [],
+                    "list_err": lst.get("err", ""), "at": datetime.fromtimestamp(lst["at"]).strftime("%d.%m %H:%M") if lst.get("at") else ""})
+    return web.render(request, "settings.html", st=st, ais=ais, here=f"{request.url.scheme}://{request.url.netloc}", nav="settings")
 
 
 @app.post("/settings/ai")
 def settings_ai(request: Request, f=Depends(web.form)):
-    act = web.s(f, "act")
+    act, back = web.s(f, "act"), "/settings#ai"
+    kv, changed = {}, set()
     with db.tx() as c:
-        kv = {k: web.s(f, k, 120) for k in ("gemini_model", "gemini_model2", "openrouter_model")}
-        kv["gemini_model"] = kv["gemini_model"].removeprefix("models/") or db.DEFAULTS["gemini_model"]
-        kv["gemini_model2"] = kv["gemini_model2"].removeprefix("models/")
-        for k in ("gemini_key", "openrouter_key"):
-            if f.get(k + "_drop"):
-                kv[k] = ""
-            elif web.s(f, k):
-                kv[k] = web.s(f, k, 300)
-        bad = [v for k, v in kv.items() if "model" in k and v and not all(ch.isalnum() or ch in "-._/:" for ch in v)]
-        if bad:
-            return web.go(request, "/settings", f"Неправильна назва моделі: {bad[0]}", "err")
-        if any(not v.isascii() or any(ch.isspace() for ch in v) for k, v in kv.items() if k.endswith("_key")):
-            return web.go(request, "/settings", "Ключ має містити лише латинські літери, цифри та знаки без пробілів.", "err")
+        old = db.settings(c)
+        for pid, p in llm.PROVIDERS.items():
+            pin = web.s(f, f"{pid}_pin", 150).removeprefix("models/")
+            if not all(ch.isalnum() or ch in "-._/:@+" for ch in pin) or ".." in pin:
+                return web.go(request, back, f"{p.name}: неправильна назва моделі.", "err")
+            kv[f"{pid}_pin"], kv[f"{pid}_on"] = pin, "1" if f.get(f"{pid}_on") else "0"
+            key = web.s(f, f"{pid}_key", 400)
+            if not key.isascii() or any(ch.isspace() for ch in key):
+                return web.go(request, back, f"{p.name}: у ключі не має бути пробілів і кирилиці.", "err")
+            if f.get(f"{pid}_drop"):
+                kv[f"{pid}_key"] = ""
+            elif key:
+                kv[f"{pid}_key"] = key
+        acc = web.s(f, "cloudflare_account", 64).lower()
+        if acc and not re.fullmatch(r"[0-9a-f]{32}", acc):
+            return web.go(request, back, "Cloudflare: ID акаунта — це 32 символи, цифри й літери від a до f.", "err")
+        base = web.url(web.s(f, "custom_base", 300)).rstrip("/")
+        if web.s(f, "custom_base") and not base:
+            return web.go(request, back, "Свій сервіс: адреса має починатися з http:// або https://, наприклад http://192.168.1.20:11434/v1", "err")
+        kv.update(cloudflare_account=acc, custom_base=base)
+        for pid in llm.PROVIDERS:
+            if any(kv[k] != old[k] for k in kv if k.startswith(pid + "_")):
+                changed.add(pid)
+                if any(k in kv and kv[k] != old[k] for k in (f"{pid}_key", f"{pid}_account", f"{pid}_base")):
+                    kv[f"{pid}_list"] = ""
         db.set_settings(c, **kv)
         st = db.settings(c)
-    if act == "models":
-        g, o, errs = ai.list_models(st)
-        with db.tx() as c:
-            if g:
-                db.set_settings(c, gemini_models=json.dumps(g))
-            if o:
-                db.set_settings(c, openrouter_models=json.dumps(o))
-        if errs or not (g or o):
-            return web.go(request, "/settings", " ".join(errs) or "Спершу додай ключ.", "err")
-        return web.go(request, "/settings", f"Список моделей оновлено: Gemini {len(g)}, безкоштовних OpenRouter {len(o)}.")
-    if act == "test":
-        try:
-            _, who = ai.ask(st, 'Поверни лише JSON {"ok": true}')
-        except ai.AIError as e:
-            return web.go(request, "/settings", str(e), "err")
-        return web.go(request, "/settings", f"ШІ працює. Відповіла модель: {who}.")
-    worker.pause_until = 0
+    for pid in changed:
+        llm.pool.reset(pid)
+    ready = llm.configured(st)
+    todo = ready if act in ("test", "models") else [p for p in ready if not st[f"{p}_list"]]
+    res = llm.refresh(st, todo)
+    with db.tx() as c:
+        llm.store_lists(c, res)
+        st = db.settings(c)
     worker.wake.set()
-    return web.go(request, "/settings", "Налаштування ШІ збережено.")
+    if act == "test":
+        if not ready:
+            return web.go(request, back, "Спершу додай хоча б один ключ.", "err")
+        with ThreadPoolExecutor(len(ready)) as ex:
+            out = dict(zip(ready, ex.map(lambda p: llm.probe(st, p), ready)))
+        good = [llm.PROVIDERS[p].name for p in ready if not out[p]]
+        bad = [e for e in out.values() if e]
+        msg = (f"Працюють: {', '.join(good)}. " if good else "") + (("Не працюють: " if good else "") + " ".join(bad) if bad else "")
+        return web.go(request, back, msg.strip(), "ok" if good else "err")
+    errs = " ".join(e for _, e in res.values() if e)
+    return web.go(request, back, "Збережено." + (f" {errs}" if errs else " Списки моделей оновлено." if res else ""), "err" if errs else "ok")
 
 
 @app.post("/settings/labels")

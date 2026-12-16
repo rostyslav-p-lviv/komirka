@@ -135,12 +135,14 @@ def init():
 
 DEFAULTS = {
     "base_url": "", "label_w": "40", "label_h": "26",
-    "gemini_key": "", "gemini_model": "gemini-3.8-flash", "gemini_model2": "gemini-3.5-flash-lite",
-    "openrouter_key": "", "openrouter_model": "openrouter/free",
-    "sites": "[]", "gemini_models": "[]", "openrouter_models": "[]",
+    "sites": "[]", "cloudflare_account": "", "custom_base": "",
     "backup_enabled": "0", "backup_time": "03:30", "backup_dir": "", "backup_keep": "14",
     "backup_last_ok": "", "backup_last_error": "", "backup_last_try": "",
 }
+
+AI = ("gemini", "groq", "cloudflare", "openrouter", "nvidia", "sambanova", "cohere", "mistral", "custom")
+for _p in AI:  # ключ, закріплена модель (порожньо = автоматично), увімкнено, список моделей
+    DEFAULTS.update({f"{_p}_key": "", f"{_p}_pin": "", f"{_p}_on": "1", f"{_p}_list": ""})
 
 
 def settings(c):

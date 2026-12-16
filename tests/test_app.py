@@ -12,10 +12,14 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import ai, auth, backup, config, db, labels, main, search, shop, worker
+from app import auth, backup, config, db, llm, main, search, shop, worker
 
 worker.start = lambda: None  # у тестах чергу крутимо вручну
-worker.ITEM_GAP = 0
+import dataclasses
+import threading
+import time
+
+llm.PROVIDERS.update({k: dataclasses.replace(v, gap=0) for k, v in llm.PROVIDERS.items()})
 CARD = {"name": "Датчик BME280", "marking": "BME280", "category": "Датчики", "package": "модуль", "description": "Тиск, вологість.",
         "params": [{"name": "Напруга живлення", "value": "1.8-5 В"}, {"name": "Інтерфейс", "value": "I2C, SPI"}],
         "pins": [{"pin": "VIN", "func": "Живлення", "note": ""}], "tags": ["датчик"], "warnings": ["Є версії лише на 3.3 В"]}
@@ -32,9 +36,12 @@ def raw():
 @pytest.fixture
 def cl(raw):
     auth._fails.clear()
-    worker.pause_until = 0
+    llm.pool.clear()
+    llm.stale.clear()
     raw.cookies.clear()
     assert raw.post("/login", data={"password": "секретний-пароль"}, follow_redirects=False).status_code == 303
+    with db.tx() as c:  # чернетки попередніх тестів не мають впливати
+        c.execute("DELETE FROM drafts")
     return raw
 
 
@@ -200,7 +207,7 @@ def mock(monkeypatch, fn):
     def h(req):
         calls.append(req)
         return fn(req)
-    monkeypatch.setattr(ai, "client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
+    monkeypatch.setattr(llm, "client", lambda *a: httpx.Client(transport=httpx.MockTransport(h)))
     return calls
 
 
@@ -209,7 +216,8 @@ gem = lambda o: httpx.Response(200, json={"candidates": [{"content": {"parts": [
 
 def keys(**kw):
     with db.tx() as c:
-        db.set_settings(c, **{"gemini_key": "G", "openrouter_key": "", **kw})
+        db.set_settings(c, **{f"{p}_key": "" for p in db.AI}, **{f"{p}_list": "" for p in db.AI})
+        db.set_settings(c, **{"gemini_key": "G", "cloudflare_account": "", "custom_base": "", **kw})
 
 
 def drain():
@@ -256,13 +264,13 @@ def test_ai_list_fallback_and_merge(cl, monkeypatch):
     def h(r):
         if "googleapis" in r.url.host:
             return httpx.Response(429, json={"error": {"message": "Please retry in 20s"}})
-        body = json.loads(r.content)["messages"][0]["content"][0]["text"]
+        body = json.loads(r.content)["messages"][0]["content"]
         o = items if body.startswith("Нижче") else CARD
         return httpx.Response(200, json={"choices": [{"message": {"content": "Ось:\n```json\n" + json.dumps(o, ensure_ascii=False) + "\n```"}}]})
     calls = mock(monkeypatch, h)
     cl.post("/add", data={"kind": "list", "text": "замовлення"})
     drain()
-    assert sum("googleapis" in c.url.host for c in calls) == 6  # обидві моделі Gemini перед OpenRouter, 3 запити
+    assert sum("googleapis" in c.url.host for c in calls) == 3  # кожна модель Gemini по разу, далі вони на паузі
     t = cl.get("/drafts").text
     assert "120,40 UAH" in t and "чекає перевірки" in t
     d = one("SELECT * FROM drafts WHERE kind='item' ORDER BY id")
@@ -413,7 +421,7 @@ def test_site_in_drafts(cl, monkeypatch, store):
     card["page_match"] = True
     # фото: спершу читаємо маркування, тоді шукаємо
     n = len(calls)
-    u4 = add(files=[("photos", ("a.png", png(), "image/png"))], kind="photo", site="shop.ua")
+    add(files=[("photos", ("a.png", png(), "image/png"))], kind="photo", site="shop.ua")
     drain()
     assert len(calls) == n + 2 and "2-24 В" in text(calls[-1]) and "2-24 В" not in text(calls[-2])
     # замовлення: сайт передається кожному товару, відомий продавець лишається
@@ -447,32 +455,166 @@ def test_progress(cl, monkeypatch):
     assert "data-busy" in cl.get("/").text and "ai-pill" in cl.get("/locations").text
     drain()
     a, b, c = seen[0], seen[1], seen[2]
-    assert a["busy"] == 3 and a["total"] == 3 and len(a["queue"]) == 2 and "ШІ заповнює картку (Gemini" in a["now"]["stage"]
-    assert "помилка 500" in b["now"]["note"] and b["now"]["id"] == a["now"]["id"]  # видно перехід на другу модель
-    assert c["now"]["done"] == 1 and c["total"] == 3 and c["now"]["note"] == ""
+    assert a["busy"] == 3 and a["total"] == 3 and len(a["queue"]) == 2 and "ШІ заповнює картку (Gemini, gemini-4-hydrogen" in a["jobs"][0]["stage"]
+    assert "код 500" in b["jobs"][0]["note"] and b["jobs"][0]["id"] == a["jobs"][0]["id"]  # видно перехід на іншу модель
+    assert c["done"] == 1 and c["total"] == 3 and c["jobs"][0]["note"] == ""
     end = cl.get("/api/drafts").json()
-    assert end["busy"] == 0 and end["now"]["id"] is None and end["total"] == 0 and end["ready"] == 3
+    assert end["busy"] == 0 and end["jobs"] == [] and end["total"] == 0 and end["ready"] == 3
     assert "data-busy" not in cl.get("/").text
+    wipe(cl)
+
+
+def wipe(cl):
     for d in db.connect().execute("SELECT id FROM drafts").fetchall():
         cl.post(f"/drafts/{d[0]}/delete")
+
+
+def test_parallel_different_providers(cl, monkeypatch):
+    keys(groq_key="Q", sambanova_key="S", nvidia_key="N")
+    now, peak, hosts, lock = [0], [0], set(), threading.Lock()
+
+    def h(r):
+        with lock:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+            hosts.add(r.url.host)
+        time.sleep(0.3)
+        with lock:
+            now[0] -= 1
+        return gem(CARD) if "googleapis" in r.url.host else oai(CARD)
+    mock(monkeypatch, h)
+    cl.post("/add", data={"kind": "name", "names": "\n".join(f"Деталь {n}" for n in range(8))})
+    t0 = time.time()
+    while one("SELECT 1 FROM drafts WHERE status<>'ready'"):
+        got = worker.claim()
+        if got:
+            threading.Thread(target=worker.run, args=got).start()
+        else:
+            time.sleep(0.02)
+        assert time.time() - t0 < 8
+    assert peak[0] == 4 and len(hosts) == 4  # по одному запиту на сервіс, чотири сервіси разом
+    assert len({r[0] for r in db.connect().execute("SELECT provider FROM drafts")}) == 4
+    time.sleep(0.1)
+    assert not llm.pool.busy and not worker._jobs
+    wipe(cl)
+
+
+oai = lambda o, **kw: httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(o, ensure_ascii=False)}, **kw}]})
+
+
+def test_vision_goes_only_to_seeing_models(cl, monkeypatch):
+    keys(gemini_key="", groq_key="Q", cohere_key="C")
+    calls = mock(monkeypatch, lambda r: httpx.Response(400, json={"error": {"message": "this model does not support image input"}})
+                 if "groq" in r.url.host else oai(CARD))
+    cl.post("/add", data={"kind": "photo"}, files=[("photos", ("a.png", png(), "image/png"))])
+    drain()
+    ms = [json.loads(c.content)["model"] for c in calls]
+    assert ms == ["qwen/qwen3.8-27b", "command-a-vision-07-2025"]  # gpt-oss і command-a фото не бачать
+    assert ("groq", "qwen/qwen3.8-27b") in llm.pool.blind
+    # довгий скріншот не дістається сервісам, що беруть мало зображень
+    b = io.BytesIO()
+    Image.new("RGB", (800, 12000), "white").save(b, "PNG")
+    cl.post("/add", data={"kind": "list"}, files=[("shots", ("a.png", b.getvalue(), "image/png"))])
+    drain()
+    d = one("SELECT * FROM drafts WHERE kind='list'")
+    assert d["status"] == "error" and "стільки зображень" in d["error"]
+    wipe(cl)
+
+
+def test_errors_are_classified(monkeypatch):
+    def kind(code, body, images=False, headers=None):
+        with pytest.raises(llm.CallError) as e:
+            llm.check_status(httpx.Response(code, json=body, headers=headers), "X", images)
+        return e.value.kind, round(e.value.wait)
+    m = lambda t: {"error": {"message": t}}
+    assert kind(429, m("Rate limit reached for model in requests per day (RPD): Limit 100")) == ("daily", 0)
+    assert kind(429, m("Rate limit reached: tokens per minute. Please try again in 1m2.5s")) == ("rate", 64)
+    assert kind(429, m("slow down"), headers={"retry-after": "7"}) == ("rate", 7)
+    assert kind(429, m("Rate limit exceeded: free-models-per-day")) == ("daily", 0)
+    assert kind(429, {"error": {"message": "Quota exceeded", "details": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}})[0] == "daily"
+    assert kind(429, m("Quota exceeded, limit: 0, model: gemini-x"))[0] == "gone"
+    assert kind(413, m("Request too large for model: tokens per minute (TPM): Limit 8000"))[0] == "large"
+    assert kind(429, {"errors": [{"code": 4006, "message": "you have used up your daily free allocation of 10,000 neurons"}]})[0] == "daily"
+    assert kind(400, m("API key not valid. Please pass a valid API key."))[0] == "auth"
+    assert kind(404, m("The model `x` does not exist"))[0] == "gone"
+    assert kind(400, m("The model `x` has been decommissioned"))[0] == "gone"
+    assert kind(402, m("pay"))[0] == "pay"
+    assert kind(422, {"detail": "Input should be a valid string, image_url unexpected"}, True)[0] == "image"
+    assert kind(503, m("x"))[0] == "server"
+
+
+def test_model_lists():
+    g = lambda *n: {"models": [{"name": "models/" + x, "supportedGenerationMethods": ["generateContent"]} for x in n]}
+    ids = lambda p, d: [m["id"] for m in llm.parse_models(p, d)]
+    assert ids("gemini", g("gemini-3.5-flash-lite", "gemini-4-argon", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-pro-preview",
+                           "gemini-3.8-flash-image", "gemini-3.8-live", "gemma-4-31b-it", "gemini-embedding-2", "gemini-5-flash")) == [
+        "gemini-5-flash", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemma-4-31b-it"]
+    r = {"data": [{"id": "a/qwen3.8-27b:free", "pricing": {"prompt": "0", "completion": "0"}, "architecture": {"input_modalities": ["text", "image"]}},
+                  {"id": "b/kimi-k3", "pricing": {"prompt": "0.000001", "completion": "0"}}, {"id": "c/tiny-3b:free", "pricing": {"prompt": "0", "completion": "0"}}]}
+    assert ids("openrouter", r) == ["a/qwen3.8-27b:free"]  # платні й замалі не беремо
+    cf = {"result": [{"name": "@cf/openai/gpt-oss-120b", "task": {"name": "Text Generation"}}, {"name": "@cf/baai/bge-m3", "task": {"name": "Text Embeddings"}},
+                     {"name": "@cf/x/eye-27b", "task": {"name": "Image-Text-to-Text"}}]}
+    assert llm.parse_models("cloudflare", cf)[1] == {"id": "@cf/x/eye-27b", "vision": True, "score": 30}
+    assert ids("groq", {"data": [{"id": "whisper-large-v3"}, {"id": "openai/gpt-oss-120b"}, {"id": "openai/gpt-oss-safeguard-20b"},
+                                 {"id": "qwen/qwen3.8-27b"}, {"id": "old/llama-4-scout", "active": False}]}) == ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
+
+
+def test_daily_refresh_and_gone_model(cl, monkeypatch):
+    keys(gemini_key="", groq_key="Q")
+    state = {"models": ["openai/gpt-oss-120b"], "gone": set()}
+
+    def h(r):
+        if r.url.path.endswith("/models"):
+            return httpx.Response(200, json={"data": [{"id": x} for x in state["models"]]})
+        mid = json.loads(r.content)["model"]
+        return httpx.Response(404, json={"error": {"message": "model does not exist"}}) if mid in state["gone"] else oai(CARD)
+    calls = mock(monkeypatch, h)
+    llm.refresh_due()
+    n = len(calls)
+    llm.refresh_due()
+    assert len(calls) == n == 1  # не частіше ніж раз на добу
+    state.update(models=["openai/gpt-oss-240b", "qwen/qwen4.1-27b"], gone={"openai/gpt-oss-120b"})
+    cl.post("/add", data={"kind": "name", "names": "BME280"})
+    drain()
+    assert one("SELECT status FROM drafts")[0] == "error" and "groq" in llm.stale
+    with db.tx() as c:  # минуло понад 10 хвилин
+        x = json.loads(db.settings(c)["groq_list"])
+        db.set_settings(c, groq_list=json.dumps({**x, "at": x["at"] - 700}))
+    llm.refresh_due()
+    with db.tx() as c:
+        assert {m["id"] for m in llm.models_of(db.settings(c), "groq")} == {"openai/gpt-oss-240b", "qwen/qwen4.1-27b"}
+    cl.post(f"/drafts/{one('SELECT id FROM drafts')[0]}/retry", data={"site": ""})
+    drain()
+    assert one("SELECT status FROM drafts")[0] == "ready"
+    wipe(cl)
+
+
+def test_truncated_answer_is_not_a_card(cl, monkeypatch):
+    keys(gemini_key="", groq_key="Q")
+    mock(monkeypatch, lambda r: oai({"name": "Опір", "value": "10 кОм"}))  # шматок параметра замість картки
+    cl.post("/add", data={"kind": "name", "names": "резистор"})
+    drain()
+    assert one("SELECT status FROM drafts")[0] == "error"
+    wipe(cl)
 
 
 def test_ai_limit_requeues_then_errors(cl, monkeypatch):
     keys()
     mock(monkeypatch, lambda r: httpx.Response(429, json={"error": {"message": "x"}}))
     u = cl.post("/add", data={"kind": "name", "names": "LM2596"}, follow_redirects=False).headers["location"]
-    assert worker.step() and worker.pause_left() > 30 and not worker.step()
+    assert worker.step() and worker.pause_left() > 15 and not worker.step()
     assert "Черга продовжиться сама" in cl.get(u).text
+    assert cl.get("/api/drafts").json()["wait"] > 15
     for _ in range(5):
-        worker.pause_until = 0
+        llm.pool.clear()
         worker.step()
     t = cl.get(u).text
-    assert "вичерпано ліміт" in t and 'value="LM2596"' in t  # можна заповнити вручну
+    assert "забагато запитів" in t and 'value="LM2596"' in t  # можна заповнити вручну
     cl.post(u + "/delete")
 
 
 @pytest.mark.parametrize("resp", [httpx.Response(200, json={}), httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ні"}]}}]}),
-                                  httpx.Response(400, json={"error": {"message": "API key not valid"}}), httpx.Response(500, text="x"), httpx.Response(404, json={})])
+                                  httpx.Response(400, json={"error": {"message": "API key not valid"}}), httpx.Response(404, json={})])
 def test_ai_errors(cl, monkeypatch, resp):
     keys()
     mock(monkeypatch, lambda r: httpx.Response(resp.status_code, content=resp.content, headers={"content-type": "application/json"}))
@@ -482,13 +624,36 @@ def test_ai_errors(cl, monkeypatch, resp):
     cl.post(u + "/delete")
 
 
-def test_settings_hide_keys(cl, monkeypatch):
+def test_settings_ai(cl, monkeypatch):
     keys(gemini_key="AIzaSECRET")
+    on = {f"{p}_on": "1" for p in db.AI}
+
+    def h(r):
+        if r.url.host == "api.groq.com":
+            return httpx.Response(401, json={"error": {"message": "Invalid API Key"}})
+        if "models" in r.url.path and r.method == "GET":
+            return httpx.Response(200, json={"models": [{"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}],
+                                             "data": [{"id": "qwen3.6:35b"}]})
+        return gem({"ok": True}) if "googleapis" in r.url.host else oai({"ok": True})
+    calls = mock(monkeypatch, h)
     t = cl.get("/settings").text
     assert "AIzaSECRET" not in t and "збережено" in t
-    cl.post("/settings/ai", data={"act": "save", "gemini_model": "m1", "gemini_model2": "", "openrouter_model": "openrouter/free"})
+    cl.post("/settings/ai", data={"act": "save", **on})
     assert one("SELECT value FROM settings WHERE key='gemini_key'")[0] == "AIzaSECRET"
-    assert "Неправильна назва" in cl.post("/settings/ai", data={"act": "save", "gemini_model": "../x?y"}).text
+    t = cl.post("/settings/ai", data={"act": "test", **on, "groq_key": "bad", "custom_base": "http://192.168.1.20:11434/v1"}).text
+    assert "Працюють: Gemini, Свій сервіс" in t and "ключ не прийнято" in t and "Не працюють" in t
+    assert any(str(c.url) == "http://192.168.1.20:11434/v1/chat/completions" and "authorization" not in c.headers for c in calls)
+    assert "AIzaSECRET" not in t and 'value="bad"' not in t
+    assert "неправильна назва" in cl.post("/settings/ai", data={"gemini_pin": "../x?y"}).text
+    assert "32 символи" in cl.post("/settings/ai", data={"cloudflare_account": "zzz"}).text
+    cl.post("/settings/ai", data={"act": "save", **on, "gemini_pin": "gemini-9", "groq_drop": "1", "custom_base": ""})
+    with db.tx() as c:
+        st = db.settings(c)
+        assert llm.configured(st) == ["gemini"] and [m["id"] for m in llm.models_of(st, "gemini")] == ["gemini-9"]
+    cl.post("/settings/ai", data={"act": "save"})  # усі вимкнено
+    with db.tx() as c:
+        assert llm.configured(db.settings(c)) == []
+        db.set_settings(c, **on, gemini_pin="")
 
 
 def test_categories(cl):

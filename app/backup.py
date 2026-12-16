@@ -19,7 +19,7 @@ from . import config, db, files, search, web
 router = APIRouter()
 MARKER = ".komirka"
 NAME_RE = re.compile(r"^komirka-\d{8}-\d{6}\.zip$")
-PRIVATE = ("password", "gemini_key", "openrouter_key")
+PRIVATE = ("password", "cloudflare_account", "custom_base", *(f"{p}_key" for p in db.AI))
 LOCAL_KEYS = PRIVATE + ("base_url", "backup_dir", "backup_enabled", "backup_time", "backup_keep", "backup_last_ok",
                         "backup_last_error", "backup_last_try")
 lock = threading.Lock()

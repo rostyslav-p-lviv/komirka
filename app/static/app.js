@@ -51,28 +51,34 @@ if (document.body.dataset.busy !== undefined) {
   let first = null, d = null, at = 0, finished = false, lost = 0;
   const draw = () => {
     if (!d || finished) return;
-    const gone = Math.round((Date.now() - at) / 1000), wait = Math.max(0, d.wait - gone), run = d.now.id !== null;
-    const secs = d.now.seconds + gone, mine = !one || String(d.now.id) === one, pos = one ? d.queue.indexOf(+one) : 0;
-    let stage = run && mine ? d.now.stage : wait ? "Ліміт ШІ вичерпано, чекаю" : one && pos >= 0 ? "У черзі" : "Пауза між запитами, щоб не вичерпати ліміт";
-    let note = run && mine ? d.now.note : wait ? "Черга продовжиться сама." : one && pos > 0 ? "Попереду чернеток: " + pos : "";
-    if (run && mine && secs >= 60) note = (note + " Це довше, ніж зазвичай. Якщо модель не відповість за 2 хвилини, запит піде до наступної, а якщо її немає, тут з'явиться помилка.").trim();
-    if (lost > 2) { stage = "Немає зв'язку із сервером"; note = "Пробую ще раз. Чернетки на сервері не втрачено."; }
-    const time = lost > 2 ? "" : run && mine ? clock(secs) : wait ? clock(wait) : "", many = !one && d.total > 1;
+    const gone = Math.round((Date.now() - at) / 1000), wait = Math.max(0, d.wait - gone);
+    const jobs = one ? d.jobs.filter(j => String(j.id) === one) : d.jobs, run = jobs.length > 0, pos = one ? d.queue.indexOf(+one) : 0;
+    const secs = run ? Math.max(...jobs.map(j => j.seconds)) + gone : 0, many = !one && d.total > 1;
+    let stage = jobs.length > 1 ? "Одночасно обробляю чернеток: " + jobs.length : run ? jobs[0].stage
+      : wait ? "Ліміти всіх ШІ вичерпано" : one && pos >= 0 ? "У черзі" : "Чекаю на вільний ШІ";
+    let note = jobs.length === 1 ? jobs[0].note : "", time = run ? clock(secs) : "";
+    if (!run && wait) {
+      if (wait < 3600) { note = "Черга продовжиться сама."; time = clock(wait); }
+      else note = "Черга продовжиться сама приблизно о " + new Date(Date.now() + wait * 1000).toLocaleTimeString("uk", { hour: "2-digit", minute: "2-digit" }) + ".";
+    } else if (!run && one && pos > 0) note = "Попереду чернеток: " + pos;
+    if (jobs.length === 1 && secs >= 60) note = (note + " Це довше, ніж зазвичай. Якщо ШІ не відповість за 2 хвилини, запит піде до іншого.").trim();
+    if (lost > 2) { stage = "Немає зв'язку із сервером"; note = "Пробую ще раз. Чернетки на сервері не втрачено."; time = ""; }
     for (const r of [box, pill]) if (r) { set($("[data-stage]", r), stage); set($("[data-time]", r), time); }
     if (pill && !box) pill.hidden = false;
     if (!box) return;
-    set($("[data-note]", box), (many ? `Оброблено ${d.now.done} з ${d.total}. ` : "") + note);
+    set($("[data-note]", box), (many ? `Оброблено ${d.done} з ${d.total}. ` : "") + note);
     const bar = $("[data-bar]", box);
     bar.classList.toggle("run", run || !wait);
     if (many) {
-      bar.setAttribute("aria-valuemax", d.total); bar.setAttribute("aria-valuenow", d.now.done);
-      bar.classList.add("part"); bar.style.setProperty("--p", Math.max(3, 100 * d.now.done / d.total) + "%");
+      bar.setAttribute("aria-valuemax", d.total); bar.setAttribute("aria-valuenow", d.done);
+      bar.classList.add("part"); bar.style.setProperty("--p", Math.max(3, 100 * d.done / d.total) + "%");
     }
     $$("[data-draft]").forEach(li => {
-      const id = +li.dataset.draft, n = d.queue.indexOf(id);
-      if (id === d.now.id) set($("[data-status]", li), "обробляється, " + clock(secs));
+      const id = +li.dataset.draft, n = d.queue.indexOf(id), j = d.jobs.find(x => x.id === id);
+      if (j) set($("[data-status]", li), "обробляється, " + clock(j.seconds + gone));
       else if (n >= 0) set($("[data-status]", li), "у черзі, " + (n + 1));
-      li.classList.toggle("active", id === d.now.id);
+      set($("[data-live]", li), j ? [j.stage, j.note].filter(Boolean).join(". ") : "");
+      li.classList.toggle("active", !!j);
     });
   };
   const tick = async () => {
@@ -197,5 +203,10 @@ if (form) {
     err.hidden = false; bs.forEach(b => b.disabled = false);
   });
 }
+// перевірка всіх сервісів триває до хвилини: показуємо, що натискання спрацювало
+$("#ai")?.addEventListener("submit", e => {
+  const b = e.submitter;
+  if (b && b.value !== "save") setTimeout(() => { b.textContent = "Зачекай, до хвилини…"; $$("#ai .row button").forEach(x => x.disabled = true); });
+});
 $$(".shot input").forEach(i => i.addEventListener("change", () => i.files.length && i.form.requestSubmit()));
 if (location.hash) { const d = document.getElementById(location.hash.slice(1)); if (d?.tagName === "DETAILS") d.open = true; }

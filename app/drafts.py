@@ -2,15 +2,14 @@ import json
 
 from fastapi import APIRouter, Depends, Request
 
-from . import db, files, parts, search, shop, web, worker
+from . import db, files, llm, parts, search, shop, web, worker
 
 router = APIRouter()
 MAX_SHOTS, MAX_TILES = 10, 30
 
 
 def has_key(c):
-    st = db.settings(c)
-    return bool(st["gemini_key"] or st["openrouter_key"])
+    return bool(llm.configured(db.settings(c)))
 
 
 def sites(c):
@@ -132,7 +131,8 @@ def state():
         rows = c.execute("SELECT id,status FROM drafts ORDER BY id").fetchall()
         queue = [r[0] for r in c.execute("SELECT id FROM drafts WHERE status='queued' ORDER BY kind='item', id")]
     busy = sum(r[1] in ("queued", "working") for r in rows)
-    return {"state": " ".join(f"{r[0]}:{r[1]}" for r in rows), "wait": worker.pause_left(), "now": now, "queue": queue,
+    return {"state": " ".join(f"{r[0]}:{r[1]}" for r in rows), "wait": 0 if now["jobs"] or not queue else worker.pause_left(),
+            "jobs": now["jobs"], "done": now["done"], "queue": queue,
             "busy": busy, "total": now["done"] + busy, "drafts": len(rows), "ready": sum(r[1] == "ready" for r in rows),
             "failed": sum(r[1] == "error" for r in rows)}
 

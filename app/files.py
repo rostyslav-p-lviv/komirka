@@ -79,6 +79,14 @@ def tile_tops(h):
     return tops
 
 
+def shot_count(stored):
+    try:
+        with Image.open(config.FILES / stored) as im:
+            return len(tile_tops(im.height))
+    except OSError:
+        return 1
+
+
 def shot_tiles(stored):
     """Частини скріншота згори вниз, із перекриттям, щоб рядок на межі не загубився."""
     with Image.open(config.FILES / stored) as im:

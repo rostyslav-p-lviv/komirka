@@ -1,10 +1,9 @@
-import json
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import config, db, files, locations, search, web
+from . import config, db, files, llm, locations, search, web
 
 router = APIRouter()
 PAGE = 60
@@ -253,7 +252,7 @@ def show(request: Request, pid: int):
     with db.tx() as c:
         p = load(c, pid)
         ctx = form_ctx(c)
-        has_ai = bool(db.settings(c)["gemini_key"] or db.settings(c)["openrouter_key"])
+        has_ai = bool(llm.configured(db.settings(c)))
     best = {}
     for b in p["purchases"]:
         if b["unit"] is not None and (b["currency"] not in best or b["unit"] < best[b["currency"]]["unit"]):

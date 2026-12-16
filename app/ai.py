@@ -1,172 +1,10 @@
-"""Запити до Gemini та OpenRouter. Повертає лише перевірені, обрізані дані."""
-import base64
+"""Підказки для ШІ та перевірка відповідей. Самі запити виконує llm.py."""
 import json
 import re
 from datetime import datetime
 
-import httpx
-
 from . import web
-
-GEMINI = "https://generativelanguage.googleapis.com/v1beta"
-OPENROUTER = "https://openrouter.ai/api/v1"
-TIMEOUT = httpx.Timeout(120, connect=15)
-
-
-class AIError(Exception):
-    pass
-
-
-class RateLimited(AIError):
-    def __init__(self, msg, wait=60):
-        super().__init__(msg)
-        self.wait = min(max(wait, 5), 900)
-
-
-def client():
-    return httpx.Client(timeout=TIMEOUT)
-
-
-def _msg(r):
-    try:
-        e = r.json().get("error", {})
-        return str(e.get("message") if isinstance(e, dict) else e)[:300]
-    except Exception:
-        return r.text[:200]
-
-
-def _raise(r, who):
-    if r.status_code == 200:
-        return
-    m = _msg(r)
-    if r.status_code == 429:
-        w = 60.0
-        if r.headers.get("retry-after", "").isdigit():
-            w = float(r.headers["retry-after"])
-        else:
-            g = re.search(r"retry in ([\d.]+)\s*s", m) or re.search(r'"retryDelay":\s*"([\d.]+)s"', r.text)
-            if g:
-                w = float(g[1]) + 1
-        raise RateLimited(f"{who}: вичерпано ліміт запитів.", w)
-    if r.status_code in (401, 403) or "API key" in m:
-        raise AIError(f"{who}: ключ не прийнято ({m})")
-    if r.status_code == 404:
-        raise AIError(f"{who}: модель не знайдено. Онови список моделей у налаштуваннях.")
-    raise AIError(f"{who}: помилка {r.status_code}. {m}")
-
-
-def _gemini(key, model, prompt, images):
-    parts = [{"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(x).decode()}} for x in images]
-    parts.append({"text": prompt})
-    with client() as h:
-        r = h.post(f"{GEMINI}/models/{model}:generateContent", headers={"x-goog-api-key": key}, json={
-            "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"responseMimeType": "application/json"}})
-    _raise(r, f"Gemini {model}")
-    try:
-        ps = r.json()["candidates"][0]["content"]["parts"]
-        return "".join(p.get("text", "") for p in ps if not p.get("thought"))
-    except (KeyError, IndexError, TypeError, ValueError):
-        raise AIError(f"Gemini {model}: порожня відповідь.")
-
-
-def _openrouter(key, model, prompt, images):
-    content = [{"type": "text", "text": prompt}]
-    for x in images:
-        content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(x).decode()}})
-    with client() as h:
-        r = h.post(f"{OPENROUTER}/chat/completions", headers={"Authorization": f"Bearer {key}", "X-Title": "Komirka"},
-                   json={"model": model, "messages": [{"role": "user", "content": content}]})
-    _raise(r, f"OpenRouter {model}")
-    try:
-        t = r.json()["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError, ValueError):
-        t = None
-    if not isinstance(t, str) or not t.strip():
-        raise AIError(f"OpenRouter {model}: порожня відповідь.")
-    return t
-
-
-def parse_json(t):
-    """Дістає JSON навіть із тексту з ```-огорожею або поясненнями."""
-    t = re.sub(r"<think>.*?</think>", "", t, flags=re.S)
-    dec = json.JSONDecoder()
-    best = None
-    i = 0
-    while i < len(t):
-        if t[i] in "{[":
-            try:
-                v, end = dec.raw_decode(t, i)
-                if best is None or end - i > best[0]:
-                    best = (end - i, v)
-                i = end
-                continue
-            except ValueError:
-                pass
-        i += 1
-    if best is None:
-        raise AIError("ШІ повернув відповідь не у форматі JSON.")
-    return best[1]
-
-
-def chain(st):
-    out = []
-    if st["gemini_key"]:
-        for m in dict.fromkeys([st["gemini_model"], st["gemini_model2"]]):
-            if m:
-                out.append((f"Gemini {m}", _gemini, st["gemini_key"], m))
-    if st["openrouter_key"] and st["openrouter_model"]:
-        out.append((f"OpenRouter {st['openrouter_model']}", _openrouter, st["openrouter_key"], st["openrouter_model"]))
-    return out
-
-
-def ask(st, prompt, images=(), check=None, tell=None):
-    """Пробує моделі по черзі. Повертає (дані, назва моделі)."""
-    providers = chain(st)
-    if not providers:
-        raise AIError("Не задано ключ ШІ. Додай його в налаштуваннях.")
-    errs, waits = [], []
-    for label, fn, key, model in providers:
-        if tell:
-            tell(label, errs[-1] if errs else "")
-        try:
-            data = parse_json(fn(key, model, prompt, images))
-            return (check(data) if check else data), label
-        except RateLimited as e:
-            waits.append(e.wait)
-            errs.append(str(e))
-        except AIError as e:
-            errs.append(str(e))
-        except httpx.HTTPError as e:
-            errs.append(f"{label}: немає зв'язку ({type(e).__name__})")
-    if waits:
-        raise RateLimited(" ".join(errs), min(waits))
-    raise AIError(" ".join(errs))
-
-
-def list_models(st):
-    """Актуальні моделі: (gemini, безкоштовні openrouter). Помилки повертає текстом."""
-    g, o, errs = [], [], []
-    with client() as h:
-        if st["gemini_key"]:
-            try:
-                r = h.get(f"{GEMINI}/models", params={"pageSize": 1000}, headers={"x-goog-api-key": st["gemini_key"]})
-                _raise(r, "Gemini")
-                g = sorted(m["name"].removeprefix("models/") for m in r.json().get("models", [])
-                           if "generateContent" in m.get("supportedGenerationMethods", []))
-            except (AIError, httpx.HTTPError, ValueError, KeyError) as e:
-                errs.append(str(e) or "Gemini: немає зв'язку")
-        if st["openrouter_key"]:
-            try:
-                r = h.get(f"{OPENROUTER}/models")
-                _raise(r, "OpenRouter")
-                o = sorted(m["id"] for m in r.json().get("data", [])
-                           if web.num(m.get("pricing", {}).get("prompt")) == 0 and web.num(m.get("pricing", {}).get("completion")) == 0)
-                o = ["openrouter/free"] + [x for x in o if x != "openrouter/free"]
-            except (AIError, httpx.HTTPError, ValueError, KeyError) as e:
-                errs.append(str(e) or "OpenRouter: немає зв'язку")
-    return g, o, errs
-
+from .llm import AIError
 
 # ---------- підказки ----------
 
@@ -260,7 +98,7 @@ def _s(v, n=300):
 def clean_card(d):
     if isinstance(d, list) and d:
         d = d[0]
-    if not isinstance(d, dict):
+    if not isinstance(d, dict) or not ({"category", "marking", "description"} & d.keys()):
         raise AIError("ШІ повернув неочікувані дані.")
     lst = lambda k: d.get(k) if isinstance(d.get(k), list) else []
     out = {k: _s(d.get(k), n) for k, n in (("name", 200), ("marking", 120), ("category", 80), ("package", 80),

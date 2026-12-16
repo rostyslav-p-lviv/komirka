@@ -9,7 +9,7 @@
 {% if busy and not has_ai %}<p class="flash err">Немає ключа ШІ. <a href="/settings">Додати ключ</a></p>{% endif %}
 <ul class="parts drafts">{% for d in rows %}<li data-draft="{{ d.id }}">
 <a class="pic" href="/drafts/{{ d.id }}" tabindex="-1" aria-hidden="true">{% if d.photo %}<img src="/files/{{ d.photo|thumb }}" alt="">{% else %}{{ m.ic('draft') }}{% endif %}</a>
-<div class="what"><a href="/drafts/{{ d.id }}">{{ d.title }}</a><p>{% if d.data.buy %}{% if d.data.buy.qty %}<span>{{ d.data.buy.qty }} шт.</span>{% endif %}{% if d.data.buy.price is not none %}<span>{{ d.data.buy.price|money }} {{ d.data.buy.currency }}</span>{% endif %}{% endif %}{% if d.part_id %}<span>доповнення наявної картки</span>{% endif %}{% if d.status=='error' %}<span class="bad">{{ d.error }}</span>{% endif %}</p></div>
+<div class="what"><a href="/drafts/{{ d.id }}">{{ d.title }}</a><p>{% if d.data.buy %}{% if d.data.buy.qty %}<span>{{ d.data.buy.qty }} шт.</span>{% endif %}{% if d.data.buy.price is not none %}<span>{{ d.data.buy.price|money }} {{ d.data.buy.currency }}</span>{% endif %}{% endif %}{% if d.part_id %}<span>доповнення наявної картки</span>{% endif %}{% if d.status=='error' %}<span class="bad">{{ d.error }}</span>{% endif %}<span class="live" data-live></span></p></div>
 <div class="where" data-status>{{ {'queued':'у черзі','working':'обробляється','ready':'чекає перевірки','error':'не вдалося'}[d.status] }}</div>
 <div class="num"><form method="post" action="/drafts/{{ d.id }}/delete" data-confirm="Видалити чернетку «{{ d.title }}»?"><button class="x" aria-label="Видалити чернетку">×</button></form></div></li>{% endfor %}</ul>{% endif %}
 {% endblock %}
