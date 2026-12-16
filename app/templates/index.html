@@ -10,10 +10,10 @@
 <div class="cols">
 <aside class="side">
   <form class="pick"><input type="hidden" name="q" value="{{ q }}">
-    <label>Категорія<select name="cat" data-submit><option value="">Усі категорії</option>{% for k in cats %}<option value="{{ k.id }}" {{ 'selected' if cat==k.id|string }}>{{ k.name }} ({{ k.n }})</option>{% endfor %}</select></label>
+    <label>Категорія<select name="cat" data-submit><option value="">Усі категорії</option>{% for k in cats %}<option value="{{ k.id }}" {{ 'selected' if cat==k.id|string }} data-color="{{ k.color }}">{{ k.name }} ({{ k.n }})</option>{% endfor %}</select></label>
     <label>Показати<select name="state" data-submit>{% for k, v in [('','Усе'),('low','Мало або немає'),('loose','Без місця'),('installed','Встановлено й працює'),('broken','Несправне')] %}<option value="{{ k }}" {{ 'selected' if state==k }}>{{ v }}</option>{% endfor %}</select></label>
   </form>
-  <nav class="cats" aria-label="Категорії"><a href="{{ link('', state) }}" {% if not cat %}aria-current="true"{% endif %}>Усі категорії <i>{{ total }}</i></a>{% for k in cats %}<a href="{{ link(k.id, state) }}" {% if cat==k.id|string %}aria-current="true"{% endif %}>{{ k.name }} <i>{{ k.n }}</i></a>{% endfor %}</nav>
+  <nav class="cats" aria-label="Категорії"><a href="{{ link('', state) }}" {% if not cat %}aria-current="true"{% endif %}>Усі категорії <i>{{ total }}</i></a>{% for k in cats %}<a href="{{ link(k.id, state) }}" {% if cat==k.id|string %}aria-current="true"{% endif %} data-color="{{ k.color }}">{{ k.name }} <i>{{ k.n }}</i></a>{% endfor %}<a class="cfg" href="/categories">Кольори категорій</a></nav>
 </aside>
 <section>
   <div class="head"><h1>{% if q %}Знайдено за «{{ q }}»{% else %}Деталі{% endif %}</h1><span class="dim">{{ found }} {{ plural(found,'позиція','позиції','позицій') }}</span></div>

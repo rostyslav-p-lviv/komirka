@@ -17,15 +17,21 @@ def categories(c):
     return [{**dict(r), "params": ps.get(r["id"], [])} for r in c.execute("SELECT * FROM categories ORDER BY sort,name")]
 
 
+def shade(own, cat):
+    """Фон деталі: власний, а якщо не вибрано — фон категорії."""
+    return "" if own == "none" else own or cat or ""
+
+
 def list_rows(c, where, args, at=None):
     """Рядки списку з фото, залишком і місцями. at — показати залишок лише в цьому місці."""
-    rows = [dict(r) for r in c.execute(f"""SELECT p.*, k.name cat,
+    rows = [dict(r) for r in c.execute(f"""SELECT p.*, k.name cat, k.color color, k.tint cat_tint,
         (SELECT stored FROM files f WHERE f.part_id=p.id AND f.kind='photo' ORDER BY f.sort,f.id LIMIT 1) photo
         FROM parts p LEFT JOIN categories k ON k.id=p.category_id WHERE {where} ORDER BY p.name COLLATE NOCASE, p.id""", args)]
     codes = {r["id"]: r for r in c.execute("SELECT id,code,name FROM locations")} if rows else {}
     by = {r["id"]: r for r in rows}
     for r in rows:
         r["stock"], r["params"] = [], []
+        r["bg"] = shade(r["tint"], r["cat_tint"])
     ids = list(by)
     for n in range(0, len(ids), 500):
         chunk = ids[n:n + 500]
@@ -74,7 +80,7 @@ def index(request: Request, q: str = "", cat: str = "", state: str = "", page: i
         rows.sort(key=lambda r: r["name"].lower())
         if state == "low":
             rows = [r for r in rows if r["low"]]
-        cats = [dict(r) for r in c.execute("""SELECT k.id,k.name,count(p.id) n FROM categories k
+        cats = [dict(r) for r in c.execute("""SELECT k.id,k.name,k.color,count(p.id) n FROM categories k
             JOIN parts p ON p.category_id=k.id GROUP BY k.id ORDER BY k.sort,k.name""")]
         total = c.execute("SELECT count(*) FROM parts").fetchone()[0]
     pages = max(1, -(-len(rows) // PAGE))
@@ -91,7 +97,7 @@ EMPTY = {"name": "", "marking": "", "category_id": None, "package": "", "descrip
 
 
 def load(c, pid):
-    p = dict(web.need(c.execute("SELECT p.*,k.name cat FROM parts p LEFT JOIN categories k ON k.id=p.category_id "
+    p = dict(web.need(c.execute("SELECT p.*,k.name cat,k.color color,k.tint cat_tint FROM parts p LEFT JOIN categories k ON k.id=p.category_id "
                                 "WHERE p.id=?", (pid,)).fetchone()))
     p["params"] = [dict(r) for r in c.execute("SELECT name,value FROM part_params WHERE part_id=? ORDER BY sort,id", (pid,))]
     p["pins"] = [dict(r) for r in c.execute("SELECT pin,func,note FROM pins WHERE part_id=? ORDER BY sort,id", (pid,))]
@@ -318,6 +324,28 @@ async def adjust(request: Request, sid: int):
     return {"qty": r["qty"], "level": r["level"], "total": total}
 
 
+@router.post("/paint")
+async def paint(request: Request):
+    """Колір шрифту категорії або фон категорії чи окремої деталі."""
+    try:
+        b = await request.json()
+        what, pid, key, value = b["what"], int(b["id"]), b["field"], b["value"]
+        ok = (what, key) in (("part", "tint"), ("category", "tint"), ("category", "color")) and (
+            value == "" or value in web.COLORS or value == "none" and what == "part")
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise HTTPException(400)
+    table = "parts" if what == "part" else "categories"
+    with db.tx() as c:
+        if not c.execute(f"UPDATE {table} SET {key}=? WHERE id=?", (value, pid)).rowcount:
+            raise HTTPException(404)
+        if what == "part":
+            r = c.execute("SELECT p.tint,k.tint cat FROM parts p LEFT JOIN categories k ON k.id=p.category_id WHERE p.id=?", (pid,)).fetchone()
+            return {"value": value, "shown": shade(r["tint"], r["cat"])}
+    return {"value": value, "shown": value}
+
+
 # ---------- покупки ----------
 
 @router.post("/parts/{pid}/purchases")
@@ -365,6 +393,22 @@ def cats_page(request: Request):
         cats = categories(c)
         n = {r[0]: r[1] for r in c.execute("SELECT category_id,count(*) FROM parts GROUP BY 1")}
     return web.render(request, "categories.html", cats=cats, n=n, nav="settings")
+
+
+@router.post("/categories/colors")
+def cats_colors(request: Request):
+    """Дає різні кольори категоріям, де колір не вибрано: спершу ті, що трапляються найрідше."""
+    order = ["sky", "orange", "green", "violet", "yellow", "red", "teal", "pink", "lime", "blue", "brown", "grey"]
+    with db.tx() as c:
+        rows = c.execute("SELECT k.id,k.color,(SELECT count(*) FROM parts p WHERE p.category_id=k.id)>0 busy "
+                         "FROM categories k ORDER BY busy DESC, sort, name").fetchall()
+        seen = {k: sum(r["color"] == k for r in rows) for k in order}
+        for r in rows:
+            if not r["color"]:
+                k = min(order, key=lambda x: (seen[x], order.index(x)))
+                seen[k] += 1
+                c.execute("UPDATE categories SET color=? WHERE id=?", (k, r["id"]))
+    return web.go(request, "/categories", "Кольори призначено. Будь-який можна змінити.")
 
 
 @router.post("/categories")

@@ -663,11 +663,36 @@ def test_mistral_free_mode_is_recognised():
     assert e.value.kind == "pay"
 
 
+def test_colors(cl):
+    cid = one("SELECT id FROM categories WHERE name='Датчики'")[0]
+    a, b = part(cl, name="Кольорова А", category_id=cid), part(cl, name="Кольорова Б", category_id=cid)
+    go = lambda what, i, field, v: cl.post("/paint", json={"what": what, "id": i, "field": field, "value": v})
+    assert go("category", cid, "color", "sky").json()["shown"] == "sky" and go("category", cid, "tint", "green").status_code == 200
+    t = cl.get("/?q=кольорова").text
+    assert t.count('data-color="sky" data-tint="green"') == 2 and re.search(r'data-color="sky">Датчики', t)
+    assert go("part", a, "tint", "red").json()["shown"] == "red"
+    assert go("part", b, "tint", "none").json()["shown"] == ""
+    t = cl.get("/?q=кольорова").text
+    assert t.count('data-color="sky" data-tint="red"') == 1 and t.count('data-color="sky" data-tint=""') == 1
+    cl.post(f"/parts/{a}/edit", data={"name": "Кольорова А", "category_id": cid})  # редагування не скидає фон
+    assert one("SELECT tint FROM parts WHERE id=?", a)[0] == "red"
+    assert go("part", a, "tint", "").json()["shown"] == "green"
+    for bad in (("part", a, "color", "red"), ("part", a, "tint", "#fff"), ("category", cid, "tint", "none"), ("x", 1, "tint", "red"), ("part", a, "name", "red")):
+        assert go(*bad).status_code == 400
+    assert go("part", 99999, "tint", "red").status_code == 404 and cl.post("/paint", json=[]).status_code == 400
+    cl.post("/categories/colors")
+    cs = [r[0] for r in db.connect().execute("SELECT color FROM categories")]
+    assert "" not in cs and one("SELECT color FROM categories WHERE id=?", cid)[0] == "sky" and max(cs.count(x) for x in cs) <= 2
+    cl.post("/categories", data={"id": cid, "name": "Датчики", "params": "Вимірює"})  # зміна назви не скидає колір
+    assert one("SELECT color,tint FROM categories WHERE id=?", cid)[:] == ("sky", "green")
+    assert cl.get("/categories").status_code == 200 and cl.get(f"/parts/{a}").status_code == 200
+
+
 def test_migration_from_v1(tmp_path):
     c = db.connect(tmp_path / "old.db")
     c.executescript(db.SCHEMA + "PRAGMA user_version=1;INSERT INTO parts(name) VALUES('Стара');")
     db.migrate(c)
-    assert c.execute("PRAGMA user_version").fetchone()[0] == 2 and c.execute("SELECT count(*) FROM ai_usage").fetchone()[0] == 0
+    assert c.execute("PRAGMA user_version").fetchone()[0] == 3 and c.execute("SELECT count(*) FROM ai_usage").fetchone()[0] == 0
     assert c.execute("SELECT name FROM parts").fetchone()[0] == "Стара"
 
 

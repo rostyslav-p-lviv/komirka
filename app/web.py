@@ -16,6 +16,9 @@ CONDITIONS = {"": "не вказано", "new": "нове", "used": "б/в", "br
 PROTOCOLS = ["Wi-Fi", "Zigbee", "BLE", "Wi-Fi + BLE", "Thread / Matter", "Z-Wave", "RF 433 МГц"]
 FIRMWARES = ["Заводська", "Tasmota", "ESPHome", "Zigbee2MQTT", "OpenBeken", "Своя"]
 KINDS = {"room": "Кімната", "shelf": "Полиця", "drawer": "Ящичок", "organizer": "Органайзер", "cell": "Комірка"}
+COLORS = {"red": "червоний", "orange": "помаранчевий", "yellow": "жовтий", "lime": "салатовий", "green": "зелений",
+          "teal": "бірюзовий", "sky": "блакитний", "blue": "синій", "violet": "фіолетовий", "pink": "рожевий",
+          "brown": "коричневий", "grey": "сірий"}
 CURRENCIES = ["UAH", "USD", "EUR", "PLN"]
 
 
@@ -59,7 +62,7 @@ def plural(n, one, few, many):
 
 templates.env.filters.update(money=money, dmy=dmy, thumb=files.thumb, short=short, when=when)
 templates.env.globals.update(LEVELS=LEVELS, CONDITIONS=CONDITIONS, PROTOCOLS=PROTOCOLS, FIRMWARES=FIRMWARES,
-                             KINDS=KINDS, CURRENCIES=CURRENCIES, VERSION=config.VERSION, plural=plural,
+                             KINDS=KINDS, COLORS=COLORS, CURRENCIES=CURRENCIES, VERSION=config.VERSION, plural=plural,
                              host=lambda u: urlsplit(u).netloc.removeprefix("www."))
 templates.env.policies["json.dumps_kwargs"] = {"ensure_ascii": False}
 

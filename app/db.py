@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 from . import config
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -61,6 +61,13 @@ CREATE TABLE ai_quota(pid TEXT NOT NULL, mid TEXT NOT NULL, kind TEXT NOT NULL, 
   reset INTEGER NOT NULL, at INTEGER NOT NULL, exact INTEGER NOT NULL, PRIMARY KEY(pid, mid, kind));
 """
 
+# Кольори — ключі палітри з web.COLORS. parts.tint: порожньо — як у категорії, none — без фону
+SCHEMA_3 = """
+ALTER TABLE categories ADD COLUMN color TEXT NOT NULL DEFAULT '';
+ALTER TABLE categories ADD COLUMN tint TEXT NOT NULL DEFAULT '';
+ALTER TABLE parts ADD COLUMN tint TEXT NOT NULL DEFAULT '';
+"""
+
 # назва, режим кількості, чи це пристрій (протокол/прошивка/де встановлено), параметри
 CATEGORIES = [
     ("Плати Arduino", "exact", 1, ["Мікроконтролер", "Напруга живлення", "Логічні рівні", "Flash", "RAM", "USB", "Інтерфейси"]),
@@ -114,15 +121,17 @@ def migrate(c):
     if v > SCHEMA_VERSION:
         raise RuntimeError("База створена новішою версією додатка. Онови додаток.")
     if v == 0:
-        c.executescript("BEGIN;" + SCHEMA + SCHEMA_2 + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
+        c.executescript("BEGIN;" + SCHEMA + SCHEMA_2 + SCHEMA_3 + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
         for i, (name, mode, dev, params) in enumerate(CATEGORIES):
             cid = c.execute("INSERT INTO categories(name,qty_mode,device,sort) VALUES(?,?,?,?)",
                             (name, mode, dev, i)).lastrowid
             c.executemany("INSERT INTO category_params(category_id,name,sort) VALUES(?,?,?)",
                           [(cid, p, j) for j, p in enumerate(params)])
         c.commit()
-    elif v == 1:
-        c.executescript("BEGIN;" + SCHEMA_2 + "PRAGMA user_version=2;COMMIT;")
+    else:
+        for n, sql in ((2, SCHEMA_2), (3, SCHEMA_3)):
+            if v < n:
+                c.executescript(f"BEGIN;{sql}PRAGMA user_version={n};COMMIT;")
 
 
 def init():

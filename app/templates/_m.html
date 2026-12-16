@@ -10,15 +10,18 @@
 {% endif %}
 {% endmacro %}
 
+{% macro paint(what, id, field, now, label, text='') %}<button type="button" class="paint" data-paint="{{ what }}" data-id="{{ id }}" data-field="{{ field }}" data-now="{{ now }}" aria-haspopup="true" aria-label="{{ label }}" title="{{ label }}">{{ ic('drop') }}{{ text }}</button>{% endmacro %}
+
 {% macro rows(list) %}
 <ul class="parts">
 {% for p in list %}
-<li class="{{ 'empty' if p.empty }}">
+<li class="{{ 'empty' if p.empty }}" data-color="{{ p.color or '' }}" data-tint="{{ p.bg }}">
   <a class="pic" href="/parts/{{ p.id }}" tabindex="-1" aria-hidden="true">{% if p.photo %}<img src="/files/{{ p.photo|thumb }}" alt="" loading="lazy">{% else %}{{ ic('chip') }}{% endif %}</a>
   <div class="what"><a href="/parts/{{ p.id }}">{{ p.name }}</a>
     <p>{% if p.condition=='broken' %}<b class="bad">несправне</b>{% endif %}{% if p.package %}<span>{{ p.package }}</span>{% endif %}{% for x in p.params[:4] %}<span><i>{{ x.name }}</i> {{ x.value }}</span>{% endfor %}{% if p.installed_at %}<span><i>Встановлено</i> {{ p.installed_at }}</span>{% endif %}</p></div>
   <div class="where">{% for s in p.stock %}{% if s.location_id %}{{ code(s.location_id, s.code) }}{% endif %}{% endfor %}{% if not p.stock|selectattr('location_id')|list %}<span class="dim">без місця</span>{% endif %}</div>
   <div class="num">{% if p.stock|length == 1 %}{{ stock(p.stock[0], p.qty_mode) }}{% elif p.qty_mode=='exact' %}<b>{{ p.qty }} шт.</b>{% else %}<b>{{ LEVELS[p.level] }}</b>{% endif %}</div>
+  {{ paint('part', p.id, 'tint', p.tint, 'Фон деталі') }}
 </li>
 {% endfor %}
 </ul>

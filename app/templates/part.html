@@ -9,12 +9,13 @@
   {% else %}<div class="hero nopic">{{ m.ic('chip') }}</div>{% endif %}
 </div>
 <div class="info">
-  <p class="crumb">{% if p.cat %}<a href="/?cat={{ p.category_id }}">{{ p.cat }}</a>{% else %}Без категорії{% endif %}</p>
+  <p class="crumb">{% if p.cat %}<a href="/?cat={{ p.category_id }}" data-color="{{ p.color or '' }}">{{ p.cat }}</a>{% else %}Без категорії{% endif %}</p>
   <h1>{{ p.name }}</h1>
   {% if p.description %}<p class="lead">{{ p.description }}</p>{% endif %}
   <ul class="stocks">{% for s in p.stock %}<li>{% if s.location_id %}{{ m.code(s.location_id, s.code) }}<span>{{ s.path }}</span>{% else %}<span class="dim">Місце не вказано</span>{% endif %}{{ m.stock(s, p.qty_mode) }}</li>{% endfor %}
   {% if p.qty_mode=='exact' and p.stock|length>1 %}<li class="sum"><span>Разом</span><b><span data-total>{{ p.qty }}</span> шт.</b></li>{% endif %}</ul>
   <div class="row"><a class="btn main" href="/parts/{{ p.id }}/edit">Редагувати</a>
+  {{ m.paint('part', p.id, 'tint', p.tint, 'Фон деталі у списку', 'Фон у списку') }}
   <form method="post" action="/parts/{{ p.id }}/delete" data-confirm="Видалити «{{ p.name }}» разом із фото й історією покупок?"><button class="danger">Видалити</button></form></div>
   {% if has_ai %}<details class="refill"><summary>Доповнити через ШІ</summary><form method="post" action="/parts/{{ p.id }}/refill">{{ m.site_field(sites, site, 'Сайт або сторінка товару, необов\'язково') }}<button>Заповнити порожні поля</button></form></details>{% endif %}
 </div></div>

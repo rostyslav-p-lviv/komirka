@@ -210,3 +210,54 @@ $("#ai")?.addEventListener("submit", e => {
 });
 $$(".shot input").forEach(i => i.addEventListener("change", () => i.files.length && i.form.requestSubmit()));
 if (location.hash) { const d = document.getElementById(location.hash.slice(1)); if (d?.tagName === "DETAILS") d.open = true; }
+
+// палітра: фон деталі, колір і фон категорії
+const COLORS = { red: "червоний", orange: "помаранчевий", yellow: "жовтий", lime: "салатовий", green: "зелений", teal: "бірюзовий",
+  sky: "блакитний", blue: "синій", violet: "фіолетовий", pink: "рожевий", brown: "коричневий", grey: "сірий" };
+let palette = null;
+const closePalette = focus => {
+  if (!palette) return;
+  palette.from.setAttribute("aria-expanded", "false");
+  if (focus) palette.from.focus();
+  palette.box.remove(); palette = null;
+};
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-paint]");
+  if (palette?.box.contains(e.target)) return;
+  const same = palette?.from === b;
+  closePalette();
+  if (!b || same) return;
+  const { paint: what, id, field, now } = b.dataset, font = field === "color", box = document.createElement("div");
+  box.className = "palette"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", b.getAttribute("aria-label"));
+  const p = document.createElement("p"), set = document.createElement("div"), txt = document.createElement("div");
+  p.textContent = font ? "Колір шрифту" : "Фон"; set.className = font ? "set" : "set bg"; txt.className = "txt";
+  const add = (to, value, label, text) => {
+    const x = document.createElement("button");
+    x.type = "button"; x.title = label; x.textContent = text; x.setAttribute("aria-label", label); x.setAttribute("aria-pressed", String(value === now));
+    if (COLORS[value]) x.dataset[font ? "color" : "tint"] = value;
+    x.addEventListener("click", async () => {
+      try {
+        const r = await fetch("/paint", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ what, id: +id, field, value }) });
+        if (r.status === 401) return location.reload();
+        if (!r.ok) throw 0;
+        const d = await r.json(), li = b.closest("li[data-tint]");
+        b.dataset.now = d.value;
+        if (li) li.dataset[field] = d.shown;
+        closePalette(true);
+      } catch { alert("Колір не збережено. Перевір зв'язок і спробуй ще раз."); }
+    });
+    to.append(x);
+  };
+  for (const [k, v] of Object.entries(COLORS)) add(set, k, v, "Аа");
+  if (what === "part") add(txt, "", "Як у категорії", "Як у категорії");
+  add(txt, what === "part" ? "none" : "", font ? "Звичайний колір" : "Без фону", font ? "Звичайний колір" : "Без фону");
+  box.append(p, set, txt); document.body.append(box);
+  palette = { box, from: b };
+  b.setAttribute("aria-expanded", "true");
+  const r = b.getBoundingClientRect(), bottom = innerHeight - (innerWidth <= 900 ? 72 : 8);
+  box.style.left = Math.max(8, Math.min(r.right - box.offsetWidth, innerWidth - box.offsetWidth - 8)) + "px";
+  box.style.top = (r.bottom + box.offsetHeight + 6 > bottom ? Math.max(8, r.top - box.offsetHeight - 6) : r.bottom + 6) + "px";
+  ($("[aria-pressed=true]", box) || $("button", box)).focus({ preventScroll: true });
+});
+document.addEventListener("keydown", e => { if (e.key === "Escape") closePalette(true); });
+addEventListener("scroll", () => closePalette(), { passive: true });
