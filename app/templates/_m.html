@@ -1,0 +1,42 @@
+{% macro ic(n) %}<svg class="ic" aria-hidden="true"><use href="/static/icons.svg#{{ n }}"/></svg>{% endmacro %}
+
+{% macro code(id, c) %}<a class="tag-code" href="/l/{{ id }}">{{ c }}</a>{% endmacro %}
+
+{% macro stock(s, mode) %}
+{% if mode == 'exact' %}
+<span class="qty" data-stock="{{ s.id }}"><button type="button" data-d="-1" aria-label="Мінус один">−</button><output>{{ s.qty }}</output><button type="button" data-d="1" aria-label="Плюс один">+</button></span>
+{% else %}
+<select class="lvl {{ s.level }}" data-level="{{ s.id }}" aria-label="Залишок">{% for k, v in LEVELS.items() %}<option value="{{ k }}" {{ 'selected' if k==s.level }}>{{ v }}</option>{% endfor %}</select>
+{% endif %}
+{% endmacro %}
+
+{% macro rows(list) %}
+<ul class="parts">
+{% for p in list %}
+<li class="{{ 'empty' if p.empty }}">
+  <a class="pic" href="/parts/{{ p.id }}" tabindex="-1" aria-hidden="true">{% if p.photo %}<img src="/files/{{ p.photo|thumb }}" alt="" loading="lazy">{% else %}{{ ic('chip') }}{% endif %}</a>
+  <div class="what"><a href="/parts/{{ p.id }}">{{ p.name }}</a>
+    <p>{% if p.condition=='broken' %}<b class="bad">несправне</b>{% endif %}{% if p.package %}<span>{{ p.package }}</span>{% endif %}{% for x in p.params[:4] %}<span><i>{{ x.name }}</i> {{ x.value }}</span>{% endfor %}{% if p.installed_at %}<span><i>Встановлено</i> {{ p.installed_at }}</span>{% endif %}</p></div>
+  <div class="where">{% for s in p.stock %}{% if s.location_id %}{{ code(s.location_id, s.code) }}{% endif %}{% endfor %}{% if not p.stock|selectattr('location_id')|list %}<span class="dim">без місця</span>{% endif %}</div>
+  <div class="num">{% if p.stock|length == 1 %}{{ stock(p.stock[0], p.qty_mode) }}{% elif p.qty_mode=='exact' %}<b>{{ p.qty }} шт.</b>{% else %}<b>{{ LEVELS[p.level] }}</b>{% endif %}</div>
+</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro locopts(locs, sel) %}<option value="">без місця</option>{% for l in locs %}<option value="{{ l.id }}" {{ 'selected' if l.id==sel }}>{{ l.code }}: {{ l.path|join(' / ') }}</option>{% endfor %}{% endmacro %}
+
+{% macro purchase_fields(b, pre='') %}
+<div class="grid3">
+<label>Дата<input type="date" name="{{ pre }}date" value="{{ b.date or '' }}"></label>
+<label>Продавець<input name="{{ pre }}seller" list="sellers" value="{{ b.seller or '' }}" placeholder="AliExpress, магазин, знайомий"></label>
+<label>Кількість, шт.<input name="{{ pre }}qty" inputmode="numeric" value="{{ b.qty or '' }}"></label>
+<label>Ціна<input name="{{ pre }}price" inputmode="decimal" value="{{ b.price|money if b.price is defined and b.price is not none else '' }}"></label>
+<label>Це ціна<select name="{{ pre }}price_for"><option value="total">за все разом</option><option value="unit" {{ 'selected' if b.price_for=='unit' }}>за одну штуку</option></select></label>
+<label>Валюта<select name="{{ pre }}currency">{% for x in ([b.currency] if b.currency and b.currency not in CURRENCIES else []) + CURRENCIES %}<option {{ 'selected' if x==b.currency }}>{{ x }}</option>{% endfor %}</select></label>
+</div>
+<div class="grid2">
+<label>Посилання на товар<input type="url" name="{{ pre }}url" value="{{ b.url or '' }}" placeholder="https://"></label>
+<label>Примітка<input name="{{ pre }}note" value="{{ b.note or '' }}"></label>
+</div>
+{% endmacro %}

@@ -1,0 +1,24 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}
+{% block title %}{{ q or 'Деталі' }} — Комірка{% endblock %}
+{% macro link(cat_, state_, page_=1) %}/?q={{ q|urlencode }}&cat={{ cat_ }}&state={{ state_ }}{% if page_>1 %}&page={{ page_ }}{% endif %}{% endmacro %}
+{% block main %}
+{% if not total %}
+<div class="blank"><h1>Тут поки порожньо</h1>
+<p>Почни з місць: кімнати, полиці, органайзери. Тоді додавай деталі, і кожна одразу матиме адресу.</p>
+<p class="row"><a class="btn main" href="/locations">Створити місця</a><a class="btn" href="/add">Додати деталь</a></p></div>
+{% else %}
+<div class="cols">
+<aside class="side">
+  <form class="pick"><input type="hidden" name="q" value="{{ q }}">
+    <label>Категорія<select name="cat" data-submit><option value="">Усі категорії</option>{% for k in cats %}<option value="{{ k.id }}" {{ 'selected' if cat==k.id|string }}>{{ k.name }} ({{ k.n }})</option>{% endfor %}</select></label>
+    <label>Показати<select name="state" data-submit>{% for k, v in [('','Усе'),('low','Мало або немає'),('loose','Без місця'),('installed','Встановлено й працює'),('broken','Несправне')] %}<option value="{{ k }}" {{ 'selected' if state==k }}>{{ v }}</option>{% endfor %}</select></label>
+  </form>
+  <nav class="cats" aria-label="Категорії"><a href="{{ link('', state) }}" {% if not cat %}aria-current="true"{% endif %}>Усі категорії <i>{{ total }}</i></a>{% for k in cats %}<a href="{{ link(k.id, state) }}" {% if cat==k.id|string %}aria-current="true"{% endif %}>{{ k.name }} <i>{{ k.n }}</i></a>{% endfor %}</nav>
+</aside>
+<section>
+  <div class="head"><h1>{% if q %}Знайдено за «{{ q }}»{% else %}Деталі{% endif %}</h1><span class="dim">{{ found }} {{ plural(found,'позиція','позиції','позицій') }}</span></div>
+  {% if rows %}{{ m.rows(rows) }}{% else %}<div class="blank"><p>Нічого не знайдено. Спробуй коротший запит або прибери фільтр.</p><p><a href="/">Показати все</a></p></div>{% endif %}
+  {% if pages > 1 %}<nav class="row pager" aria-label="Сторінки">{% if page>1 %}<a class="btn" href="{{ link(cat,state,page-1) }}">Назад</a>{% endif %}<span>{{ page }} з {{ pages }}</span>{% if page<pages %}<a class="btn" href="{{ link(cat,state,page+1) }}">Далі</a>{% endif %}</nav>{% endif %}
+</section></div>
+{% endif %}
+{% endblock %}

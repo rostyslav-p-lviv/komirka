@@ -1,0 +1,10 @@
+{% extends "base.html" %}{% block title %}Категорії — Комірка{% endblock %}
+{% macro f(k) %}<form method="post" action="/categories">{% if k.id %}<input type="hidden" name="id" value="{{ k.id }}">{% endif %}
+<label>Назва<input name="name" value="{{ k.name }}" required maxlength="80"></label>
+<label>Параметри, по одному в рядку<textarea name="params" rows="6">{{ k.params|join('\n') }}</textarea></label>
+<label>Нові деталі рахувати<select name="qty_mode"><option value="exact">поштучно</option><option value="approx" {{ 'selected' if k.qty_mode=='approx' }}>багато / мало / немає</option></select></label>
+<label class="inl"><input type="checkbox" name="device" value="1" {{ 'checked' if k.device }}> Показувати протокол, прошивку, стан і місце встановлення</label>
+<div class="row"><button class="main">Зберегти категорію</button>{% if k.id %}<button class="danger" name="delete" value="1" formnovalidate data-confirm="Видалити категорію «{{ k.name }}»? Деталі залишаться.">Видалити категорію</button>{% endif %}</div></form>{% endmacro %}
+{% block main %}<div class="narrow"><p class="crumb"><a href="/settings">Налаштування</a></p><h1>Категорії</h1><p class="dim">Параметри з'являються у формі деталі та підказують ШІ, що заповнювати.</p>
+<details class="fs"><summary>Нова категорія</summary>{{ f({'name':'','params':[],'qty_mode':'exact','device':0}) }}</details>
+{% for k in cats %}<details class="fs" id="c{{ k.id }}"><summary>{{ k.name }}{% if n.get(k.id) %} <span class="dim">{{ n[k.id] }}</span>{% endif %}</summary>{{ f(k) }}</details>{% endfor %}</div>{% endblock %}

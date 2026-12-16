@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}{% block title %}Етикетки — Комірка{% endblock %}
+{% block main %}
+<h1>Етикетки для місць</h1>
+{% if not tree %}<div class="blank"><p>Спершу створи місця, для яких потрібні етикетки.</p><p><a class="btn main" href="/locations">Створити місця</a></p></div>{% else %}
+<div class="check"><p>QR веде на адресу <b>{{ base }}</b>{% if not saved %}. Це адреса, яку ти зараз відкрив. Закріпи за контейнером постійну IP і <a href="/settings#labels">збережи адресу</a> до друку, бо після зміни IP етикетки перестануть відкриватися{% endif %}.</p>
+<p>У файлі одна етикетка {{ w }}×{{ h }} мм на сторінку. На комп'ютері з принтером вибери папір {{ w }}×{{ h }} мм і масштаб 100% («Фактичний розмір»).</p></div>
+<form method="post" action="/labels.pdf"><div class="row savebar"><button class="main">Завантажити PDF (<span id="picked">0</span>)</button><button type="button" id="all">Позначити все</button><button type="button" id="none">Зняти позначки</button><label class="inl">Копій <input type="number" name="copies" value="1" min="1" max="20"></label></div>
+<ul class="tree pickloc">{% for l in tree %}<li style="--d:{{ l.depth }}"><label><input type="checkbox" name="id" value="{{ l.id }}" {{ 'checked' if l.id in pre }}><span class="tag-code">{{ l.code }}</span> {{ l.name }}</label></li>{% endfor %}</ul></form>{% endif %}
+{% endblock %}

@@ -1,0 +1,51 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}
+{% block title %}{{ p.name }} — Комірка{% endblock %}
+{% block main %}
+<datalist id="sellers">{% for s in sellers %}<option value="{{ s }}">{% endfor %}</datalist>
+<div class="part">
+<div class="gallery">
+  {% if p.photos %}<a href="/files/{{ p.photos[0].stored }}" target="_blank"><img class="hero" src="/files/{{ p.photos[0].stored }}" alt="Фото: {{ p.name }}"></a>
+  {% if p.photos|length > 1 %}<div class="thumbs">{% for f in p.photos[1:] %}<a href="/files/{{ f.stored }}" target="_blank"><img src="/files/{{ f.stored|thumb }}" alt="Ще фото"></a>{% endfor %}</div>{% endif %}
+  {% else %}<div class="hero nopic">{{ m.ic('chip') }}</div>{% endif %}
+</div>
+<div class="info">
+  <p class="crumb">{% if p.cat %}<a href="/?cat={{ p.category_id }}">{{ p.cat }}</a>{% else %}Без категорії{% endif %}</p>
+  <h1>{{ p.name }}</h1>
+  {% if p.description %}<p class="lead">{{ p.description }}</p>{% endif %}
+  <ul class="stocks">{% for s in p.stock %}<li>{% if s.location_id %}{{ m.code(s.location_id, s.code) }}<span>{{ s.path }}</span>{% else %}<span class="dim">Місце не вказано</span>{% endif %}{{ m.stock(s, p.qty_mode) }}</li>{% endfor %}
+  {% if p.qty_mode=='exact' and p.stock|length>1 %}<li class="sum"><span>Разом</span><b><span data-total>{{ p.qty }}</span> шт.</b></li>{% endif %}</ul>
+  <div class="row"><a class="btn main" href="/parts/{{ p.id }}/edit">Редагувати</a>
+  {% if has_ai %}<form method="post" action="/parts/{{ p.id }}/refill"><button>Доповнити через ШІ</button></form>{% endif %}
+  <form method="post" action="/parts/{{ p.id }}/delete" data-confirm="Видалити «{{ p.name }}» разом із фото й історією покупок?"><button class="danger">Видалити</button></form></div>
+</div></div>
+
+<div class="duo">
+<section><h2>Параметри</h2>
+<dl class="specs">
+{% for k, v in [('Маркування',p.marking),('Корпус',p.package),('Протокол',p.protocol),('Прошивка',p.firmware),('Стан',CONDITIONS[p.condition] if p.condition else ''),('Встановлено',p.installed_at)] if v %}<div><dt>{{ k }}</dt><dd>{{ v }}</dd></div>{% endfor %}
+{% for x in p.params %}<div><dt>{{ x.name }}</dt><dd>{{ x.value }}</dd></div>{% endfor %}</dl>
+{% if p.tags %}<p class="tags">{% for t in p.tags %}<a href="/?q={{ t|urlencode }}">{{ t }}</a>{% endfor %}</p>{% endif %}
+</section>
+<section><h2>Документи й нотатки</h2>
+<ul class="plain">{% for f in p.datasheets %}<li><a href="/files/{{ f.stored }}" target="_blank">{{ f.original or 'Datasheet' }}</a></li>{% endfor %}
+{% for u in p.links.split() %}<li><a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ host(u) }}</a></li>{% endfor %}
+<li><a class="dim" href="https://www.google.com/search?q={{ ((p.marking or p.name) ~ ' datasheet pdf')|urlencode }}" target="_blank" rel="noopener noreferrer">Шукати datasheet у Google</a></li></ul>
+{% if p.notes %}<p class="notes">{{ p.notes }}</p>{% endif %}
+</section></div>
+
+{% if p.pins or p.pinouts %}<section><h2>Розпіновка</h2>
+<div class="duo">{% if p.pins %}<div class="scroll"><table><thead><tr><th>Пін</th><th>Функція</th><th>Примітка</th></tr></thead><tbody>{% for x in p.pins %}<tr><td><b>{{ x.pin }}</b></td><td>{{ x.func }}</td><td>{{ x.note }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if p.pinouts %}<div>{% for f in p.pinouts %}<a href="/files/{{ f.stored }}" target="_blank"><img class="scheme" src="/files/{{ f.stored }}" alt="Схема розпіновки" loading="lazy"></a>{% endfor %}</div>{% endif %}</div></section>{% endif %}
+
+<section id="purchases"><h2>Покупки</h2>
+{% if best %}<p class="dim">Найдешевше: {% for cur, b in best.items() %}{{ b.unit|money }} {{ cur }} за шт.{% if b.seller %}, {{ b.seller }}{% endif %}{% if b.date %}, {{ b.date|dmy }}{% endif %}{{ '; ' if not loop.last }}{% endfor %}.{% if last and p.purchases|length>1 %} Востаннє: {{ last.unit|money }} {{ last.currency }} за шт.{% endif %}</p>{% endif %}
+{% for b in p.purchases %}<details class="buy"><summary><span>{{ b.date|dmy or 'без дати' }}</span><span>{{ b.seller or 'продавця не вказано' }}</span><span>{% if b.qty %}{{ b.qty }} шт.{% endif %}</span><span class="r">{% if b.unit is not none %}<b>{{ b.unit|money }} {{ b.currency }}</b> за шт.{% endif %}</span><span class="r">{% if b.total is not none %}{{ b.total|money }} {{ b.currency }} {{ 'разом' if b.qty }}{% endif %}</span></summary>
+{% if b.url %}<p><a href="{{ b.url }}" target="_blank" rel="noopener noreferrer">Сторінка товару на {{ host(b.url) }}</a></p>{% endif %}{% if b.note %}<p>{{ b.note }}</p>{% endif %}
+<form method="post" action="/purchases/{{ b.id }}">{{ m.purchase_fields({'date':b.date,'seller':b.seller,'qty':b.qty,'price':b.total if b.total is not none else b.unit,'price_for':'total' if b.total is not none else 'unit','currency':b.currency,'url':b.url,'note':b.note}) }}
+<div class="row"><button class="main">Зберегти покупку</button><button class="danger" name="delete" value="1" formnovalidate>Видалити покупку</button></div></form></details>{% endfor %}
+<details class="add-buy" {{ 'open' if not p.purchases }}><summary>Додати покупку</summary>
+<form method="post" action="/parts/{{ p.id }}/purchases">{{ m.purchase_fields({'currency':p.purchases[0].currency if p.purchases else 'UAH'}) }}
+{% if p.qty_mode=='exact' %}<label>Додати цю кількість до залишку<select name="add_to">{% for s in p.stock %}<option value="{{ s.id }}">{{ s.code or 'без місця' }} (зараз {{ s.qty }})</option>{% endfor %}<option value="">не змінювати залишок</option></select></label>{% endif %}
+<button class="main">Додати покупку</button></form></details>
+</section>
+{% endblock %}

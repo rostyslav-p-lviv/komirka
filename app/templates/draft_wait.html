@@ -1,0 +1,5 @@
+{% extends "base.html" %}{% block title %}ШІ працює — Комірка{% endblock %}
+{% block main %}<div class="blank" data-poll>{% if d.photo %}<img class="waitpic" src="/files/{{ d.photo|thumb }}" alt="Фото деталі">{% endif %}
+<h1>Заповнюю картку: {{ d.title }}</h1>
+{% if d.error %}<p>{{ d.error }} Черга продовжиться сама{% if wait %} приблизно через {{ wait }} с{% endif %}.</p>{% else %}<p>Зазвичай це до хвилини. Сторінку можна закрити, чернетка нікуди не подінеться.</p>{% endif %}
+<p class="row"><a class="btn" href="/add">Додати ще</a><a class="btn" href="/drafts">Усі чернетки</a></p></div>{% endblock %}

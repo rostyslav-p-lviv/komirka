@@ -1,0 +1,67 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}
+{% block title %}{{ title }} — Комірка{% endblock %}
+{% block main %}
+{% set card = draft.data.card if draft and draft.data.card else {} %}
+<div class="head"><h1>{{ title }}</h1>{% if draft and draft.provider %}<span class="dim">Заповнив {{ draft.provider }}</span>{% endif %}</div>
+{% if draft %}
+ {% if draft.status=='error' %}<p class="flash err">ШІ не заповнив картку. {{ draft.error }} Можна заповнити вручну або спробувати ще раз.</p>{% else %}
+ <div class="check"><p><b>Звір із datasheet перед підключенням:</b> напругу живлення, логічні рівні та розпіновку. ШІ може помилитися.</p>{% if card.warnings %}<ul>{% for w in card.warnings %}<li>{{ w }}</li>{% endfor %}</ul>{% endif %}</div>{% endif %}
+ {% for s in similar|default([]) %}{% if loop.first %}<div class="same"><p><b>Схоже, така деталь уже є.</b> Можна додати {{ 'цю покупку' if buy else 'кількість' }} до наявної картки.</p>{% endif %}
+ <form method="post" action="/drafts/{{ draft.id }}/merge/{{ s.id }}"><a href="/parts/{{ s.id }}" target="_blank">{{ s.name }}</a><button>Додати до неї{% if buy and buy.qty %} {{ buy.qty }} шт.{% endif %}</button></form>{% if loop.last %}</div>{% endif %}{% endfor %}
+ {% if draft.input and draft.kind=='item' %}<p class="dim">З тексту замовлення: {{ draft.input }}</p>{% endif %}
+{% endif %}
+<form id="part-form" class="sheet" method="post" action="{{ action }}" enctype="multipart/form-data" data-cats='{{ cats|tojson }}'>
+{% if draft %}<input type="hidden" name="draft_id" value="{{ draft.id }}">{% endif %}
+<datalist id="sellers">{% for s in sellers %}<option value="{{ s }}">{% endfor %}</datalist>
+<datalist id="protos">{% for s in PROTOCOLS %}<option value="{{ s }}">{% endfor %}</datalist>
+<datalist id="firms">{% for s in FIRMWARES %}<option value="{{ s }}">{% endfor %}</datalist>
+<fieldset><legend>Що це</legend>
+<label>Назва<input name="name" value="{{ p.name }}" required maxlength="200" {{ 'autofocus' if not p.name }}></label>
+<div class="grid3"><label>Категорія<select name="category_id" id="cat"><option value="">Без категорії</option>{% for k in cats %}<option value="{{ k.id }}" {{ 'selected' if k.id==p.category_id }}>{{ k.name }}</option>{% endfor %}</select></label>
+<label>Маркування<input name="marking" value="{{ p.marking }}"></label><label>Корпус<input name="package" value="{{ p.package }}" placeholder="0805, TO-220, модуль"></label></div>
+<label>Опис<textarea name="description" rows="3">{{ p.description }}</textarea></label>
+</fieldset>
+
+<fieldset><legend>Де лежить і скільки</legend>
+<div class="seg"><label><input type="radio" name="qty_mode" value="exact" {{ 'checked' if p.qty_mode!='approx' }}> Рахувати поштучно</label><label><input type="radio" name="qty_mode" value="approx" {{ 'checked' if p.qty_mode=='approx' }}> Багато / мало / немає</label></div>
+<div class="rows" id="stock">{% for s in p.stock or [{'location_id':None,'qty':0,'level':'many'}] %}<div class="line stock"><select name="stock_loc" aria-label="Місце">{{ m.locopts(locs, s.location_id) }}</select><input name="stock_qty" type="number" min="0" inputmode="numeric" value="{{ s.qty }}" aria-label="Кількість"><select name="stock_level" aria-label="Залишок">{% for k, v in LEVELS.items() %}<option value="{{ k }}" {{ 'selected' if k==s.level }}>{{ v }}</option>{% endfor %}</select><button type="button" class="x" data-del aria-label="Прибрати місце">×</button></div>{% endfor %}</div>
+<button type="button" data-clone="stock">Ще одне місце</button>
+{% if not locs %}<p class="dim">Місць ще немає. <a href="/locations" target="_blank">Створити місця</a></p>{% endif %}
+</fieldset>
+
+<fieldset><legend>Фото</legend>
+{% if draft and draft.photo %}<label class="keep"><img src="/files/{{ draft.photo|thumb }}" alt="Фото з чернетки"><span><input type="checkbox" name="keep_photo" value="1" checked> Зберегти це фото в картці</span></label>{% endif %}
+{% if p.photos %}<div class="thumbs">{% for f in p.photos %}<label class="keep"><img src="/files/{{ f.stored|thumb }}" alt=""><span><input type="checkbox" name="drop_file" value="{{ f.id }}"> Видалити</span></label>{% endfor %}</div>{% endif %}
+<div class="grid2"><label class="only-touch">Зняти камерою<input type="file" name="photo_camera" accept="image/*" capture="environment"></label><label>Вибрати файли<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" multiple></label></div>
+</fieldset>
+
+<fieldset><legend>Параметри</legend>
+<div class="rows" id="params">{% for x in p.params + [{'name':'','value':''}] %}<div class="line"><input name="param_name" value="{{ x.name }}" placeholder="Параметр" aria-label="Параметр"><input name="param_value" value="{{ x.value }}" placeholder="Значення" aria-label="Значення"><button type="button" class="x" data-del aria-label="Прибрати параметр">×</button></div>{% endfor %}</div>
+<button type="button" data-clone="params">Ще один параметр</button>
+<label>Теги через кому<input name="tags" value="{{ p.tags|join(', ') }}" placeholder="датчик, i2c, 3.3v"></label>
+</fieldset>
+
+<details class="fs" id="device" {{ 'open' if p.protocol or p.firmware or p.condition or p.installed_at }}><summary>Пристрій: протокол, прошивка, стан, де встановлено</summary>
+<div class="grid2"><label>Протокол<input name="protocol" list="protos" value="{{ p.protocol }}"></label><label>Прошивка<input name="firmware" list="firms" value="{{ p.firmware }}" placeholder="Tasmota 14, ESPHome"></label>
+<label>Стан<select name="condition">{% for k, v in CONDITIONS.items() %}<option value="{{ k }}" {{ 'selected' if k==p.condition }}>{{ v }}</option>{% endfor %}</select></label><label>Де встановлено<input name="installed_at" value="{{ p.installed_at }}" placeholder="Кухня, вимикач біля дверей"></label></div></details>
+
+<details class="fs" {{ 'open' if p.pins or p.pinouts }}><summary>Розпіновка{% if p.pins %} ({{ p.pins|length }}){% endif %}</summary>
+<div class="rows" id="pins">{% for x in p.pins + [{'pin':'','func':'','note':''}] %}<div class="line pins"><input name="pin" value="{{ x.pin }}" placeholder="Пін" aria-label="Пін"><input name="pin_func" value="{{ x.func }}" placeholder="Функція" aria-label="Функція"><input name="pin_note" value="{{ x.note }}" placeholder="Примітка" aria-label="Примітка"><button type="button" class="x" data-del aria-label="Прибрати пін">×</button></div>{% endfor %}</div>
+<button type="button" data-clone="pins">Ще один пін</button>
+{% if p.pinouts %}<div class="thumbs">{% for f in p.pinouts %}<label class="keep"><img src="/files/{{ f.stored|thumb }}" alt=""><span><input type="checkbox" name="drop_file" value="{{ f.id }}"> Видалити</span></label>{% endfor %}</div>{% endif %}
+<label>Зображення схеми<input type="file" name="pinout" accept="image/jpeg,image/png,image/webp" multiple></label></details>
+
+<details class="fs" {{ 'open' if p.links or p.notes or p.datasheets }}><summary>Datasheet, посилання, нотатки</summary>
+{% for f in p.datasheets %}<label class="inl"><input type="checkbox" name="drop_file" value="{{ f.id }}"> Видалити {{ f.original or 'datasheet' }}</label>{% endfor %}
+<label>Файл datasheet (PDF)<input type="file" name="datasheet" accept="application/pdf" multiple></label>
+<label>Посилання, по одному в рядку<textarea name="links" rows="2" placeholder="https://">{{ p.links }}</textarea></label>
+<label>Нотатки<textarea name="notes" rows="4">{{ p.notes }}</textarea></label></details>
+
+{% if not p.id %}<details class="fs" {{ 'open' if buy|default(None) }}><summary>Покупка</summary>{{ m.purchase_fields(buy|default(None) or {}, 'buy_') }}</details>{% endif %}
+
+<p class="flash err" id="form-error" role="alert" hidden></p>
+<div class="row savebar"><button class="main">Зберегти деталь</button>{% if draft and not draft.part_id and draft_count > 1 %}<button name="then" value="next">Зберегти й наступна</button>{% endif %}
+<a class="btn" href="{{ '/parts/%d'|format(p.id) if p.id else ('/drafts' if draft else '/') }}">{{ 'Пізніше' if draft else 'Скасувати' }}</a></div>
+</form>
+{% if draft %}<div class="row"><form method="post" action="/drafts/{{ draft.id }}/retry"><button>Запитати ШІ ще раз</button></form><form method="post" action="/drafts/{{ draft.id }}/delete" data-confirm="Видалити цю чернетку?"><button class="danger">Видалити чернетку</button></form></div>{% endif %}
+{% endblock %}

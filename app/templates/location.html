@@ -1,0 +1,18 @@
+{% extends "base.html" %}{% import "_m.html" as m with context %}{% block title %}{{ loc.code }} {{ loc.name }} — Комірка{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/locations">Місця</a>{% for x in path[:-1] %} / <a href="/l/{{ x.id }}">{{ x.name }}</a>{% endfor %}</p>
+<div class="head"><span class="tag-code big">{{ loc.code }}</span><h1>{{ loc.name }}</h1></div>
+{% if loc.notes %}<p class="notes">{{ loc.notes }}</p>{% endif %}
+<div class="row"><a class="btn main" href="/add?loc={{ loc.id }}">Покласти сюди деталь</a><a class="btn" href="/labels?loc={{ loc.id }}">Етикетки</a></div>
+{% if grid %}<div class="scroll"><div class="drawers" style="--c:{{ loc.cols }}">{% for row in grid %}{% for x in row %}{% if x %}<a href="/l/{{ x.id }}" class="{{ 'has' if x.parts }}" title="{{ x.parts|map(attribute=0)|join(', ') }}"><b>{{ x.name }}</b>{% for n, e in x.parts[:2] %}<span class="{{ 'out' if e }}">{{ n }}</span>{% endfor %}{% if x.parts|length>2 %}<span>ще {{ x.parts|length-2 }}</span>{% endif %}</a>{% else %}<i></i>{% endif %}{% endfor %}{% endfor %}</div></div>{% endif %}
+{% if parts %}<h2>{{ 'Просто в органайзері' if grid else 'Лежить тут' }}</h2>{{ m.rows(parts) }}{% elif not grid and not kids %}<div class="blank"><p>Тут порожньо.</p></div>{% endif %}
+{% if kids %}<h2>Усередині</h2><ul class="tree">{% for l in kids %}<li style="--d:0">{{ m.code(l.id, l.code) }}<a href="/l/{{ l.id }}">{{ l.name }}</a><i>{{ l.total or '' }}</i></li>{% endfor %}</ul>{% endif %}
+<div class="duo">{% if loc.kind!='cell' %}{% include "_loc_add.html" %}{% endif %}
+<form class="panel" method="post" action="/l/{{ loc.id }}"><h2>Змінити місце</h2>
+<label>Назва<input name="name" value="{{ loc.name }}" required maxlength="80"></label><label>Код<input name="code" value="{{ loc.code }}" required maxlength="40"></label>
+{% if loc.kind!='cell' %}<label>Де знаходиться<select name="parent_id"><option value="">окремо</option>{% for l in parents %}<option value="{{ l.id }}" {{ 'selected' if l.id==loc.parent_id }}>{{ l.code }}: {{ l.path|join(' / ') }}</option>{% endfor %}</select></label>{% endif %}
+{% if loc.kind=='organizer' %}<div class="grid2"><label>Рядів комірок<input type="number" name="rows" min="1" max="26" value="{{ loc.rows }}"></label><label>Комірок у ряду<input type="number" name="cols" min="1" max="30" value="{{ loc.cols }}"></label></div>{% endif %}
+<label>Нотатки<textarea name="notes" rows="2">{{ loc.notes }}</textarea></label>
+<div class="row"><button class="main">Зберегти зміни</button>{% if loc.kind!='cell' %}<button class="danger" formaction="/l/{{ loc.id }}/delete" formnovalidate data-confirm="Видалити «{{ loc.name }}»?">Видалити місце</button>{% endif %}</div>
+<p class="dim">QR на надрукованій етикетці працюватиме й після зміни назви або коду.</p></form></div>
+{% endblock %}

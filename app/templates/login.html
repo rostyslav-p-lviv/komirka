@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}Вхід — Комірка{% endblock %}
+{% block shell %}<main class="login">
+<h1 class="logo">Комірка</h1>
+{% if not ready %}<p class="flash err">Пароль ще не задано. Виконай у контейнері: <code>komirka-password</code></p>{% else %}
+{% if error %}<p class="flash err" role="alert">{{ error }}</p>{% endif %}
+<form method="post" action="/login"><input type="hidden" name="next" value="{{ next }}">
+<label>Пароль<input type="password" name="password" autocomplete="current-password" required autofocus></label>
+<button class="main">Увійти</button></form>{% endif %}
+</main>{% endblock %}

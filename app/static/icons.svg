@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+<symbol id="chip" viewBox="0 0 24 24"><rect x="7" y="4" width="10" height="16" rx="1.5"/><path d="M3.5 7.500H7M3.500 12H7M3.500 16.500H7M17 7.500h3.500M17 12h3.500M17 16.500h3.500M11 7h2"/></symbol>
+<symbol id="drawers" viewBox="0 0 24 24"><rect x="3.500" y="4" width="17" height="16" rx="1.500"/><path d="M3.500 12h17M12 4v16M7 8.500h1.500M15.500 8.500H17M7 16.500h1.500M15.500 16.500H17"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="draft" viewBox="0 0 24 24"><path d="M6 3.500h8l4.500 4.500v12.500H6zM14 3.500V8h4.500M9 12.500h6M9 16.500h4"/></symbol>
+<symbol id="label" viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="1.500"/><path d="M6 9.500h4v5H6zM13 10h5M13 14h3"/></symbol>
+<symbol id="gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+<symbol id="camera" viewBox="0 0 24 24"><path d="M4 7.500h3.500L9 5h6l1.500 2.500H20v11.500H4z"/><circle cx="12" cy="13" r="3.500"/></symbol></svg>

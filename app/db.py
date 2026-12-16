@@ -1,0 +1,154 @@
+import sqlite3
+from contextlib import contextmanager
+
+from . import config
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL, flash TEXT NOT NULL DEFAULT '');
+CREATE TABLE categories(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, qty_mode TEXT NOT NULL DEFAULT 'exact',
+  device INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE category_params(
+  id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, UNIQUE(category_id, name));
+CREATE TABLE locations(
+  id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES locations(id) ON DELETE RESTRICT,
+  kind TEXT NOT NULL, name TEXT NOT NULL, code TEXT NOT NULL UNIQUE, notes TEXT NOT NULL DEFAULT '',
+  rows INTEGER, cols INTEGER, r INTEGER, c INTEGER);
+CREATE INDEX loc_parent ON locations(parent_id);
+CREATE TABLE parts(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, marking TEXT NOT NULL DEFAULT '',
+  category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  package TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  qty_mode TEXT NOT NULL DEFAULT 'exact', protocol TEXT NOT NULL DEFAULT '', firmware TEXT NOT NULL DEFAULT '',
+  condition TEXT NOT NULL DEFAULT '', installed_at TEXT NOT NULL DEFAULT '', links TEXT NOT NULL DEFAULT '',
+  search_text TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT (datetime('now')),
+  updated TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE part_params(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX pp_part ON part_params(part_id);
+CREATE TABLE pins(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  pin TEXT NOT NULL, func TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX pins_part ON pins(part_id);
+CREATE TABLE part_tags(part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE, tag TEXT NOT NULL,
+  PRIMARY KEY(part_id, tag));
+CREATE TABLE stock(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL, qty INTEGER NOT NULL DEFAULT 0,
+  level TEXT NOT NULL DEFAULT 'many');
+CREATE INDEX stock_part ON stock(part_id);
+CREATE INDEX stock_loc ON stock(location_id);
+CREATE TABLE files(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, stored TEXT NOT NULL UNIQUE, original TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX files_part ON files(part_id);
+CREATE TABLE purchases(id INTEGER PRIMARY KEY, part_id INTEGER NOT NULL REFERENCES parts(id) ON DELETE CASCADE,
+  date TEXT NOT NULL DEFAULT '', seller TEXT NOT NULL DEFAULT '', qty INTEGER, total REAL,
+  unit REAL, currency TEXT NOT NULL DEFAULT 'UAH', url TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
+CREATE INDEX purch_part ON purchases(part_id);
+CREATE TABLE drafts(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+  input TEXT NOT NULL DEFAULT '', photo TEXT NOT NULL DEFAULT '', part_id INTEGER REFERENCES parts(id) ON DELETE CASCADE,
+  location_id INTEGER REFERENCES locations(id) ON DELETE SET NULL, data TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '', provider TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL DEFAULT (datetime('now')));
+"""
+
+# назва, режим кількості, чи це пристрій (протокол/прошивка/де встановлено), параметри
+CATEGORIES = [
+    ("Плати Arduino", "exact", 1, ["Мікроконтролер", "Напруга живлення", "Логічні рівні", "Flash", "RAM", "USB", "Інтерфейси"]),
+    ("Плати ESP", "exact", 1, ["Чип", "Напруга живлення", "Логічні рівні", "Flash", "PSRAM", "USB", "Антена"]),
+    ("Модулі", "exact", 0, ["Мікросхема", "Напруга живлення", "Логічні рівні", "Інтерфейс", "Адреса I2C"]),
+    ("Датчики", "exact", 0, ["Вимірює", "Діапазон", "Точність", "Напруга живлення", "Логічні рівні", "Інтерфейс", "Адреса I2C"]),
+    ("Дисплеї", "exact", 0, ["Розмір", "Роздільність", "Контролер", "Інтерфейс", "Напруга живлення", "Адреса I2C"]),
+    ("DC-DC перетворювачі", "exact", 0, ["Тип", "Мікросхема", "Вхідна напруга", "Вихідна напруга", "Струм", "Регулювання"]),
+    ("Розумні реле й вимикачі", "exact", 1, ["Модель", "Чип", "Напруга живлення", "Макс. струм", "Каналів", "Потрібен нуль"]),
+    ("Розумні датчики", "exact", 1, ["Модель", "Вимірює", "Живлення", "Чип"]),
+    ("Реле", "exact", 0, ["Напруга котушки", "Струм контактів", "Контакти"]),
+    ("Резистори", "approx", 0, ["Опір", "Потужність", "Допуск"]),
+    ("Конденсатори", "approx", 0, ["Ємність", "Напруга", "Тип"]),
+    ("Індуктивності", "approx", 0, ["Індуктивність", "Струм"]),
+    ("MOSFET", "approx", 0, ["Тип каналу", "Vds", "Id", "Rds(on)", "Vgs(th)", "Логічний рівень"]),
+    ("Транзистори", "approx", 0, ["Тип", "Vce", "Ic"]),
+    ("Діоди й світлодіоди", "approx", 0, ["Тип", "Напруга", "Струм", "Колір"]),
+    ("Мікросхеми", "exact", 0, ["Призначення", "Напруга живлення", "Інтерфейс"]),
+    ("Роз'єми й штекери", "approx", 0, ["Тип", "Контактів", "Крок", "Стать"]),
+    ("Перехідники й кабелі", "exact", 0, ["З", "На", "Довжина"]),
+    ("Кнопки й перемикачі", "approx", 0, ["Тип", "Розмір", "Фіксація", "Контактів"]),
+    ("Живлення й акумулятори", "exact", 0, ["Тип", "Напруга", "Струм", "Ємність"]),
+    ("Інструменти", "exact", 0, []),
+    ("Інше", "exact", 0, []),
+]
+
+
+def connect(path=None):
+    c = sqlite3.connect(path or config.DB_PATH, timeout=20)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA foreign_keys=ON")
+    c.execute("PRAGMA trusted_schema=OFF")
+    return c
+
+
+@contextmanager
+def tx():
+    c = connect()
+    try:
+        yield c
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
+    finally:
+        c.close()
+
+
+def migrate(c):
+    v = c.execute("PRAGMA user_version").fetchone()[0]
+    if v > SCHEMA_VERSION:
+        raise RuntimeError("База створена новішою версією додатка. Онови додаток.")
+    if v == 0:
+        c.executescript("BEGIN;" + SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION};COMMIT;")
+        for i, (name, mode, dev, params) in enumerate(CATEGORIES):
+            cid = c.execute("INSERT INTO categories(name,qty_mode,device,sort) VALUES(?,?,?,?)",
+                            (name, mode, dev, i)).lastrowid
+            c.executemany("INSERT INTO category_params(category_id,name,sort) VALUES(?,?,?)",
+                          [(cid, p, j) for j, p in enumerate(params)])
+        c.commit()
+    # Майбутні зміни схеми: if v < 2: ... PRAGMA user_version=2
+
+
+def init():
+    config.ensure_dirs()
+    c = connect()
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        migrate(c)
+        c.execute("UPDATE drafts SET status='queued' WHERE status='working'")
+        c.commit()
+    finally:
+        c.close()
+    try:
+        config.DB_PATH.chmod(0o600)
+    except OSError:
+        pass
+
+
+DEFAULTS = {
+    "base_url": "", "label_w": "40", "label_h": "26",
+    "gemini_key": "", "gemini_model": "gemini-3.8-flash", "gemini_model2": "gemini-3.5-flash-lite",
+    "openrouter_key": "", "openrouter_model": "openrouter/free",
+    "gemini_models": "[]", "openrouter_models": "[]",
+    "backup_enabled": "0", "backup_time": "03:30", "backup_dir": "", "backup_keep": "14",
+    "backup_last_ok": "", "backup_last_error": "", "backup_last_try": "",
+}
+
+
+def settings(c):
+    d = dict(DEFAULTS)
+    d.update({r["key"]: r["value"] for r in c.execute("SELECT key,value FROM settings")})
+    return d
+
+
+def set_settings(c, **kv):
+    c.executemany("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  [(k, str(v)) for k, v in kv.items()])

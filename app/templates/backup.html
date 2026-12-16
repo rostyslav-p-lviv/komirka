@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}Резервні копії — Комірка{% endblock %}
+{% block main %}<div class="narrow"><p class="crumb"><a href="/settings">Налаштування</a></p><h1>Резервні копії</h1>
+<p>Архів містить базу, фото, схеми й datasheet. Пароля та ключів ШІ в ньому немає.</p>
+<div class="row"><form method="post" action="/backup/download"><button class="main">Завантажити копію</button></form><form method="post" action="/backup/run"><button>Створити копію в папці</button></form></div>
+<form class="panel" method="post" action="/backup/settings"><h2>Автоматичні копії</h2>
+<p class="dim">{% if last_ok %}Остання вдала копія: {{ last_ok }}.{% else %}Автоматичних копій ще не було.{% endif %} Час у контейнері: {{ now }}.</p>
+<label class="inl"><input type="checkbox" name="backup_enabled" value="1" {{ 'checked' if st.backup_enabled=='1' }}> Створювати копію щодня</label>
+<div class="grid2"><label>О котрій<input type="time" name="backup_time" value="{{ st.backup_time }}" required></label><label>Скільки копій зберігати<input type="number" name="backup_keep" min="1" max="365" value="{{ st.backup_keep }}"></label></div>
+<label>Папка для копій<input name="backup_dir" value="{{ st.backup_dir }}" placeholder="/mnt/backup"></label><p class="dim">Якщо порожньо, копії лишаються в самому контейнері й не врятують, коли вийде з ладу диск. Як підключити NAS, описано в README.</p>
+<button class="main">Зберегти й перевірити папку</button></form>
+{% if items %}<h2>Копії в папці</h2><ul class="tree">{% for x in items %}<li style="--d:0"><a href="/backup/file/{{ x.name }}">{{ x.when }}</a><span class="dim">{{ '%.1f'|format(x.mb)|replace('.',',') }} МБ</span><i><form method="post" action="/backup/restore" data-confirm="Замінити всі поточні дані копією від {{ x.when }}?"><input type="hidden" name="name" value="{{ x.name }}"><button>Відновити</button></form></i></li>{% endfor %}</ul>{% endif %}
+<form class="panel" method="post" action="/backup/restore" enctype="multipart/form-data" data-confirm="Замінити всі поточні дані вмістом архіву?"><h2>Відновити з файлу</h2><label>Архів Комірки<input type="file" name="archive" accept=".zip" required></label><p class="dim">Поточні дані буде замінено. Перед цим їхня копія збережеться в контейнері, у {{ local }}.</p><button>Відновити з архіву</button></form></div>{% endblock %}

@@ -1,0 +1,17 @@
+{% extends "base.html" %}{% block title %}Налаштування — Комірка{% endblock %}
+{% block main %}<div class="narrow"><h1>Налаштування</h1>
+<ul class="jump"><li><a href="/backup">Резервні копії</a></li><li><a href="/categories">Категорії та параметри</a></li><li><button type="button" id="theme">Змінити тему</button></li><li><form method="post" action="/logout"><button>Вийти</button></form></li></ul>
+<form class="panel" method="post" action="/settings/ai" autocomplete="off"><h2>ШІ для заповнення карток</h2>
+<p class="dim">Моделі пробуються згори вниз: якщо перша зайнята або вичерпано ліміт, запит піде до наступної. На безкоштовних рівнях сервіси можуть використовувати запити для навчання моделей.</p>
+<datalist id="gm">{% for x in g_models %}<option value="{{ x }}">{% endfor %}</datalist><datalist id="om">{% for x in o_models %}<option value="{{ x }}">{% endfor %}</datalist>
+<label>Ключ Gemini<input type="password" name="gemini_key" autocomplete="new-password" placeholder="{{ 'збережено, введи новий для заміни' if st.gemini_key else 'ключ із aistudio.google.com' }}"></label>{% if st.gemini_key %}<label class="inl"><input type="checkbox" name="gemini_key_drop" value="1"> Видалити ключ Gemini</label>{% endif %}
+<div class="grid2"><label>Основна модель<input name="gemini_model" list="gm" value="{{ st.gemini_model }}"></label><label>Друга модель<input name="gemini_model2" list="gm" value="{{ st.gemini_model2 }}"></label></div>
+<label>Ключ OpenRouter, запасний<input type="password" name="openrouter_key" autocomplete="new-password" placeholder="{{ 'збережено, введи новий для заміни' if st.openrouter_key else 'ключ із openrouter.ai' }}"></label>{% if st.openrouter_key %}<label class="inl"><input type="checkbox" name="openrouter_key_drop" value="1"> Видалити ключ OpenRouter</label>{% endif %}
+<label>Модель OpenRouter<input name="openrouter_model" list="om" value="{{ st.openrouter_model }}"></label>
+<div class="row"><button class="main" name="act" value="save">Зберегти</button><button name="act" value="test">Зберегти й перевірити</button><button name="act" value="models">Оновити список моделей</button></div></form>
+<form class="panel" id="labels" method="post" action="/settings/labels"><h2>Етикетки</h2>
+<label>Адреса додатка для QR<input name="base_url" value="{{ st.base_url }}" placeholder="{{ here }}"></label><p class="dim">Зараз ти відкрив додаток за адресою {{ here }}. Для QR потрібна постійна IP або ім'я в домашній мережі.</p>
+<div class="grid2"><label>Ширина, мм<input name="label_w" inputmode="decimal" value="{{ st.label_w }}"></label><label>Висота, мм<input name="label_h" inputmode="decimal" value="{{ st.label_h }}"></label></div><button class="main">Зберегти</button></form>
+<form class="panel" method="post" action="/settings/password"><h2>Пароль</h2><label>Поточний пароль<input type="password" name="old" required autocomplete="current-password"></label>
+<div class="grid2"><label>Новий пароль<input type="password" name="new" required minlength="8" autocomplete="new-password"></label><label>Новий пароль ще раз<input type="password" name="new2" required minlength="8" autocomplete="new-password"></label></div><button class="main">Змінити пароль</button><p class="dim">Після зміни треба буде знову увійти на всіх пристроях.</p></form>
+<p class="dim">Версія {{ VERSION }}</p></div>{% endblock %}

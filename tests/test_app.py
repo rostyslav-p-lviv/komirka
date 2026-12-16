@@ -1,0 +1,352 @@
+import io
+import json
+import os
+import re
+import tempfile
+import zipfile
+
+os.environ["KOMIRKA_DATA"] = tempfile.mkdtemp()
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import ai, auth, backup, config, db, labels, main, search, worker
+
+worker.start = lambda: None  # у тестах чергу крутимо вручну
+worker.ITEM_GAP = 0
+CARD = {"name": "Датчик BME280", "marking": "BME280", "category": "Датчики", "package": "модуль", "description": "Тиск, вологість.",
+        "params": [{"name": "Напруга живлення", "value": "1.8-5 В"}, {"name": "Інтерфейс", "value": "I2C, SPI"}],
+        "pins": [{"pin": "VIN", "func": "Живлення", "note": ""}], "tags": ["датчик"], "warnings": ["Є версії лише на 3.3 В"]}
+
+
+@pytest.fixture(scope="session")
+def raw():
+    with TestClient(main.app, base_url="http://box:8080") as c:
+        with db.tx() as d:
+            auth.set_password(d, "секретний-пароль")
+        yield c
+
+
+@pytest.fixture
+def cl(raw):
+    auth._fails.clear()
+    worker.pause_until = 0
+    raw.cookies.clear()
+    assert raw.post("/login", data={"password": "секретний-пароль"}, follow_redirects=False).status_code == 303
+    return raw
+
+
+def png(color="red"):
+    b = io.BytesIO()
+    Image.new("RGB", (900, 600), color).save(b, "PNG")
+    return b.getvalue()
+
+
+def one(sql, *a):
+    with db.tx() as c:
+        return c.execute(sql, a).fetchone()
+
+
+def part(cl, **kw):
+    d = {"name": "Деталь", "qty_mode": "exact", "stock_loc": "", "stock_qty": "3", "stock_level": "many", **kw}
+    r = cl.post("/parts/new", data=d, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    return int(r.headers["location"].rsplit("/", 1)[1])
+
+
+def test_auth_wall(raw):
+    raw.cookies.clear()
+    for p in ("/", "/parts/1", "/backup", "/files/" + "a" * 32 + ".jpg", "/settings"):
+        r = raw.get(p, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/login"), p
+    for p in ("/parts/new", "/backup/download", "/backup/restore", "/settings/ai", "/stock/1", "/labels.pdf"):
+        assert raw.post(p, follow_redirects=False).status_code == 401, p
+    assert raw.get("/healthz").text == "ok"
+
+
+def test_login_limit_and_next(raw):
+    auth._fails.clear()
+    raw.cookies.clear()
+    r = raw.post("/login", data={"password": "секретний-пароль", "next": "//evil.com"}, follow_redirects=False)
+    assert r.headers["location"] == "/"
+    raw.cookies.clear()
+    codes = [raw.post("/login", data={"password": "x"}).status_code for _ in range(6)]
+    assert codes == [401] * 5 + [429]
+    assert raw.post("/login", data={"password": "секретний-пароль"}).status_code == 429
+    auth._fails.clear()
+
+
+def test_csrf(cl):
+    assert cl.post("/locations", data={"kind": "room"}, headers={"origin": "http://evil.com"}).status_code == 403
+    assert cl.post("/locations", data={"kind": "room"}, headers={"sec-fetch-site": "cross-site"}).status_code == 403
+
+
+def test_locations(cl):
+    cl.post("/locations", data={"kind": "room", "name": "Майстерня"})
+    room = one("SELECT * FROM locations WHERE name='Майстерня'")
+    cl.post("/locations", data={"kind": "shelf", "parent_id": room["id"], "name": "Полиця", "count": 3})
+    sh = one("SELECT * FROM locations WHERE name='Полиця 2'")
+    assert sh["code"] == f"{room['code']}-S2"
+    cl.post("/locations", data={"kind": "organizer", "parent_id": sh["id"], "name": "Орг", "rows": 3, "cols": 4})
+    org = one("SELECT * FROM locations WHERE name='Орг'")
+    assert one("SELECT count(*) FROM locations WHERE parent_id=?", org["id"])[0] == 12
+    cell = one("SELECT * FROM locations WHERE parent_id=? AND name='C4'", org["id"])
+    pid = part(cl, name="У комірці", stock_loc=cell["id"])
+    r = cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": org["code"], "rows": 2, "cols": 4, "parent_id": sh["id"]})
+    assert "Не зменшено" in r.text
+    cl.post(f"/l/{org['id']}", data={"name": "Орг", "code": "МК9", "rows": 3, "cols": 5, "parent_id": sh["id"]})
+    assert one("SELECT code FROM locations WHERE id=?", cell["id"])[0] == "MK9-C4"
+    assert cl.get("/?q=мк9-с4", follow_redirects=False).headers["location"] == f"/l/{cell['id']}"
+    assert "самого" in cl.post(f"/l/{room['id']}", data={"name": "М", "code": room["code"], "parent_id": sh["id"]}).text
+    assert "не порожні" in cl.post(f"/l/{room['id']}/delete").text
+    for u in ("/locations", f"/l/{room['id']}", f"/l/{org['id']}", f"/l/{cell['id']}", f"/labels?loc={org['id']}"):
+        assert cl.get(u).status_code == 200
+    cl.post(f"/parts/{pid}/delete")
+    cl.post(f"/l/{room['id']}/delete")
+    assert not one("SELECT 1 FROM locations WHERE id=?", cell["id"])
+
+
+@pytest.mark.parametrize("q,text,hit", [
+    ("10к 0805", "Резистор | 0805 | Опір 10 кОм", 1), ("10k", "Резистор 10кОм", 1), ("10к", "Резистор 110 кОм", 0),
+    ("10к", "Резистор 510кОм", 0), ("датчики температури", "Датчик температури DS18B20", 1),
+    ("3.3 В", "Напруга живлення 1.8–5 В", 1), ("3,3в", "живлення 3.3V", 1), ("12 В", "живлення 1.8-5 В", 0),
+    ("i2c 3.3в", "Інтерфейс I2C | 3.3 В - 5 В", 1), ("bme280", "BME280", 1), ("280", "BME280", 1),
+    ("100нф", "Ємність 100 nF", 1), ("4,7 мкФ", "Ємність 4.7uF", 1), ("резистор", "Резистори | 1 кОм", 1), ("esp32", "ESP32-C3", 1)])
+def test_search(q, text, hit):
+    assert search.matcher(q)(search.norm(text)) == bool(hit)
+
+
+def test_part_lifecycle(cl):
+    r = cl.post("/parts/new", data={"name": "<script>x</script> ESP32", "category_id": "2", "qty_mode": "exact",
+        "param_name": ["Чип", "Порожній"], "param_value": ["ESP32-C3", ""], "pin": ["GPIO8"], "pin_func": ["LED"], "pin_note": [""],
+        "stock_loc": "", "stock_qty": "5", "stock_level": "many", "tags": "Wi-Fi, esp, esp", "links": "https://a.com/x javascript:alert(1)",
+        "protocol": "Wi-Fi", "firmware": "ESPHome", "condition": "used", "installed_at": "Кухня",
+        "buy_date": "2026-11-02", "buy_seller": "AliExpress", "buy_qty": "5", "buy_price": "1 250,50", "buy_price_for": "total", "buy_currency": "UAH"},
+        files=[("photo", ("a.png", png(), "image/png")), ("pinout", ("b.png", png("blue"), "image/png")),
+               ("datasheet", ("d.pdf", b"%PDF-1.4 x", "application/pdf"))], follow_redirects=False)
+    assert r.status_code == 303, r.text
+    u = r.headers["location"]
+    pid = int(u.rsplit("/", 1)[1])
+    t = cl.get(u).text
+    assert "<script>x" not in t and "javascript:" not in t
+    for s in ("250,10 UAH", "02.11.2026", "AliExpress", "GPIO8", "ESPHome", "Кухня", "б/в", "d.pdf"):
+        assert s in t, s
+    assert "Порожній" not in t
+    for f in re.findall(r'/files/[^"]+', t):
+        r = cl.get(f)
+        assert r.status_code == 200 and r.headers["x-content-type-options"] == "nosniff"
+    cl.post(f"/parts/{pid}/purchases", data={"date": "2026-12-01", "seller": "Магазин", "qty": "2", "price": "300", "price_for": "unit",
+            "currency": "UAH", "add_to": one("SELECT id FROM stock WHERE part_id=?", pid)[0]})
+    t = cl.get(u).text
+    assert "Найдешевше: 250,10 UAH" in t and "Востаннє: 300,00 UAH" in t and "600,00 UAH" in t
+    sid, q = one("SELECT id,qty FROM stock WHERE part_id=?", pid)
+    assert q == 7
+    assert cl.post(f"/stock/{sid}", json={"delta": -10}).json()["qty"] == 0
+    assert cl.post(f"/stock/{sid}", json={"delta": "x"}).status_code == 400
+    assert cl.post(f"/stock/{sid}", json=[1]).status_code == 400
+    assert "ESP32" in cl.get("/?q=aliexpress").text and "ESP32" in cl.get("/?state=low").text
+    fid, stored = one("SELECT id,stored FROM files WHERE part_id=? AND kind='photo'", pid)
+    r = cl.post(f"/parts/{pid}/edit", data={"name": "ESP32", "qty_mode": "approx", "drop_file": fid, "stock_loc": "", "stock_qty": "0", "stock_level": "few"})
+    assert r.status_code == 200 and not (config.FILES / stored).exists()
+    assert one("SELECT count(*) FROM purchases WHERE part_id=?", pid)[0] == 2
+    left = [x[0] for x in db.connect().execute("SELECT stored FROM files WHERE part_id=?", (pid,))]
+    cl.post(f"/parts/{pid}/delete")
+    assert left and not any((config.FILES / x).exists() for x in left)
+
+
+def test_form_via_fetch(cl):
+    r = cl.post("/parts/new", data={"name": "Через fetch"}, headers={"x-form": "1"}, follow_redirects=False)
+    assert r.status_code == 200 and "Деталь збережено" in cl.get(r.json()["url"]).text
+
+
+def test_bad_upload_rolls_back(cl):
+    n, f = one("SELECT count(*) FROM parts")[0], len(list(config.FILES.iterdir()))
+    r = cl.post("/parts/new", data={"name": "Погана"}, files=[("photo", ("a.png", png(), "image/png")), ("pinout", ("b.png", b"<svg/>", "image/png"))])
+    assert r.status_code == 400 and "зображення" in r.json()["error"]
+    assert one("SELECT count(*) FROM parts")[0] == n and len(list(config.FILES.iterdir())) == f
+    assert cl.get("/files/..%2fkomirka.db").status_code == 404
+
+
+def mock(monkeypatch, fn):
+    calls = []
+
+    def h(req):
+        calls.append(req)
+        return fn(req)
+    monkeypatch.setattr(ai, "client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
+    return calls
+
+
+gem = lambda o: httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "думаю", "thought": True}, {"text": json.dumps(o, ensure_ascii=False)}]}}]})
+
+
+def keys(**kw):
+    with db.tx() as c:
+        db.set_settings(c, **{"gemini_key": "G", "openrouter_key": "", **kw})
+
+
+def drain():
+    while worker.step():
+        pass
+
+
+def test_ai_name_and_save(cl, monkeypatch):
+    keys()
+    calls = mock(monkeypatch, lambda r: gem(CARD))
+    u = cl.post("/add", data={"kind": "name", "names": "BME280"}, follow_redirects=False).headers["location"]
+    assert "Заповнюю" in cl.get(u).text
+    drain()
+    assert calls[0].headers["x-goog-api-key"] == "G" and "key=" not in str(calls[0].url)
+    t = cl.get(u).text
+    assert "1.8-5 В" in t and "Є версії лише на 3.3 В" in t and "Звір із datasheet" in t
+    did = u.rsplit("/", 1)[1]
+    pid = part(cl, name="Датчик BME280", marking="BME280", draft_id=did)
+    assert not one("SELECT 1 FROM drafts WHERE id=?", did)
+    # доповнення наявної картки не затирає введене
+    u = cl.post(f"/parts/{pid}/refill", follow_redirects=False).headers["location"]
+    drain()
+    t = cl.get(u).text
+    assert f'action="/parts/{pid}/edit"' in t and "VIN" in t
+    cl.post(u + "/delete")
+
+
+def test_ai_photo(cl, monkeypatch):
+    keys()
+    calls = mock(monkeypatch, lambda r: gem(CARD))
+    u = cl.post("/add", data={"kind": "photo"}, files=[("photos", ("a.png", png(), "image/png"))], follow_redirects=False).headers["location"]
+    drain()
+    assert json.loads(calls[0].content)["contents"][0]["parts"][0]["inline_data"]["mime_type"] == "image/jpeg"
+    pid = part(cl, name="З фото", draft_id=u.rsplit("/", 1)[1], keep_photo="1")
+    st = one("SELECT stored FROM files WHERE part_id=?", pid)[0]
+    assert cl.get(f"/files/{st}").status_code == 200
+
+
+def test_ai_list_fallback_and_merge(cl, monkeypatch):
+    keys(openrouter_key="O")
+    items = {"items": [{"name": "BME280", "original": "1PCS BME280", "qty": 2, "price": 120.4, "price_for": "total", "currency": "UAH",
+                        "seller": "Ali", "date": "2026-12-01"}, {"name": "Роз'єм XT60", "qty": None, "price": None, "date": "вчора", "url": "javascript:1"}, "сміття"]}
+
+    def h(r):
+        if "googleapis" in r.url.host:
+            return httpx.Response(429, json={"error": {"message": "Please retry in 20s"}})
+        body = json.loads(r.content)["messages"][0]["content"][0]["text"]
+        o = items if body.startswith("Нижче") else CARD
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Ось:\n```json\n" + json.dumps(o, ensure_ascii=False) + "\n```"}}]})
+    calls = mock(monkeypatch, h)
+    cl.post("/add", data={"kind": "list", "text": "замовлення"})
+    drain()
+    assert sum("googleapis" in c.url.host for c in calls) == 6  # обидві моделі Gemini перед OpenRouter, 3 запити
+    t = cl.get("/drafts").text
+    assert "120,40 UAH" in t and "чекає перевірки" in t
+    d = one("SELECT * FROM drafts WHERE kind='item' ORDER BY id")
+    t = cl.get(f"/drafts/{d['id']}").text
+    assert "Схоже, така деталь уже є" in t
+    pid = int(re.search(rf"/drafts/{d['id']}/merge/(\d+)", t)[1])
+    q = one("SELECT sum(qty) FROM stock WHERE part_id=?", pid)[0]
+    cl.post(f"/drafts/{d['id']}/merge/{pid}")
+    assert one("SELECT sum(qty) FROM stock WHERE part_id=?", pid)[0] == q + 2
+    assert one("SELECT unit FROM purchases WHERE part_id=?", pid)[0] == pytest.approx(60.2)
+
+
+def test_ai_limit_requeues_then_errors(cl, monkeypatch):
+    keys()
+    mock(monkeypatch, lambda r: httpx.Response(429, json={"error": {"message": "x"}}))
+    u = cl.post("/add", data={"kind": "name", "names": "LM2596"}, follow_redirects=False).headers["location"]
+    assert worker.step() and worker.pause_left() > 30 and not worker.step()
+    assert "Черга продовжиться сама" in cl.get(u).text
+    for _ in range(5):
+        worker.pause_until = 0
+        worker.step()
+    t = cl.get(u).text
+    assert "вичерпано ліміт" in t and 'value="LM2596"' in t  # можна заповнити вручну
+    cl.post(u + "/delete")
+
+
+@pytest.mark.parametrize("resp", [httpx.Response(200, json={}), httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "ні"}]}}]}),
+                                  httpx.Response(400, json={"error": {"message": "API key not valid"}}), httpx.Response(500, text="x"), httpx.Response(404, json={})])
+def test_ai_errors(cl, monkeypatch, resp):
+    keys()
+    mock(monkeypatch, lambda r: httpx.Response(resp.status_code, content=resp.content, headers={"content-type": "application/json"}))
+    u = cl.post("/add", data={"kind": "name", "names": "LM2596"}, follow_redirects=False).headers["location"]
+    drain()
+    assert "ШІ не заповнив картку" in cl.get(u).text
+    cl.post(u + "/delete")
+
+
+def test_settings_hide_keys(cl, monkeypatch):
+    keys(gemini_key="AIzaSECRET")
+    t = cl.get("/settings").text
+    assert "AIzaSECRET" not in t and "збережено" in t
+    cl.post("/settings/ai", data={"act": "save", "gemini_model": "m1", "gemini_model2": "", "openrouter_model": "openrouter/free"})
+    assert one("SELECT value FROM settings WHERE key='gemini_key'")[0] == "AIzaSECRET"
+    assert "Неправильна назва" in cl.post("/settings/ai", data={"act": "save", "gemini_model": "../x?y"}).text
+
+
+def test_categories(cl):
+    cl.post("/categories", data={"name": "Мотори", "params": "Напруга\nОберти\nНапруга", "qty_mode": "exact"})
+    cid = one("SELECT id FROM categories WHERE name='Мотори'")[0]
+    assert one("SELECT count(*) FROM category_params WHERE category_id=?", cid)[0] == 2
+    pid = part(cl, name="Nema17", category_id=cid)
+    cl.post("/categories", data={"id": cid, "name": "Двигуни", "params": "", "qty_mode": "exact"})
+    assert "Nema17" in cl.get("/?q=двигуни").text
+    cl.post("/categories", data={"id": cid, "delete": 1})
+    assert cl.get(f"/parts/{pid}").status_code == 200 and "Nema17" not in cl.get("/?q=двигуни").text
+
+
+def test_backup_restore(cl, tmp_path):
+    keys(gemini_key="AIzaSECRET")
+    pid = part(cl, name="До копії")
+    z = cl.post("/backup/download").content
+    db_ = zipfile.ZipFile(io.BytesIO(z)).read("komirka.db")
+    assert b"AIzaSECRET" not in db_ and "секрет" .encode() not in db_
+    with db.tx() as c:
+        assert db.settings(c)["password"].encode() not in db_
+    cl.post(f"/parts/{pid}/delete")
+    p2 = part(cl, name="Після копії")
+    for bad in (b"not zip", z[: len(z) // 2]):
+        assert "архів" in cl.post("/backup/restore", files={"archive": ("a.zip", bad)}).text.lower()
+        assert cl.get(f"/parts/{p2}").status_code == 200
+    r = cl.post("/backup/restore", files={"archive": ("a.zip", z)})
+    assert "Дані відновлено" in r.text and "До копії" in r.text and "Після копії" not in r.text
+    assert one("SELECT value FROM settings WHERE key='gemini_key'")[0] == "AIzaSECRET"
+    st = one("SELECT stored FROM files")[0]
+    assert cl.get(f"/files/{st}").status_code == 200
+    assert list(config.LOCAL_BACKUPS.glob("before-restore-*.zip")) and not list(config.TMP.iterdir())
+
+
+def test_backup_dir(cl, tmp_path):
+    from datetime import datetime
+    form = {"backup_dir": str(tmp_path), "backup_time": "03:30", "backup_keep": "2", "backup_enabled": "1"}
+    assert "немає в контейнері" in cl.post("/backup/settings", data={**form, "backup_dir": "/no/such"}).text
+    cl.post("/backup/settings", data=form)
+    for n in range(3):
+        (tmp_path / f"komirka-2026010{n + 1}-000000.zip").write_bytes(b"")
+    (tmp_path / "чуже.zip").write_bytes(b"")
+    assert "Копію створено" in cl.post("/backup/run").text
+    assert len(list(tmp_path.glob("komirka-*.zip"))) == 2 and (tmp_path / "чуже.zip").exists()
+    with db.tx() as c:
+        st = db.settings(c)
+    n = datetime.fromisoformat(st["backup_last_ok"])
+    from datetime import timedelta
+    assert not backup.due(st, n) and backup.due(st, n + timedelta(days=1, minutes=1))
+    (tmp_path / backup.MARKER).unlink()  # NAS відвалився
+    assert "NAS не підключено" in cl.post("/backup/run").text
+    assert "Резервна копія не створюється" in cl.get("/").text
+    cl.post("/backup/settings", data={"backup_time": "03:30", "backup_keep": "2"})
+
+
+def test_labels(cl):
+    cl.post("/locations", data={"kind": "room", "name": "Спальня"})
+    a = one("SELECT id FROM locations WHERE name='Спальня'")[0]
+    r = cl.post("/labels.pdf", data={"id": [a], "copies": 2})
+    assert r.content.startswith(b"%PDF") and r.content.count(b"/Type /Page\n") == 2 and b"113.3858 73.70079" in r.content
+
+
+def test_password_change(cl):
+    assert "неправильний" in cl.post("/settings/password", data={"old": "x", "new": "нове-слово1", "new2": "нове-слово1"}).text
+    cl.post("/settings/password", data={"old": "секретний-пароль", "new": "нове-слово1", "new2": "нове-слово1"})
+    assert cl.get("/", follow_redirects=False).status_code == 303
+    with db.tx() as d:
+        auth.set_password(d, "секретний-пароль")

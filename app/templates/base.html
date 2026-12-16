@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#14222c">
+<title>{% block title %}Комірка{% endblock %}</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/app.css?v={{ VERSION }}">
+<script src="/static/theme.js?v={{ VERSION }}"></script>
+<script src="/static/app.js?v={{ VERSION }}" defer></script>
+</head>
+<body>
+{% macro ic(n) %}<svg class="ic" aria-hidden="true"><use href="/static/icons.svg#{{ n }}"/></svg>{% endmacro %}
+{% block shell %}
+<header class="top">
+  <a class="logo" href="/">Комірка</a>
+  <form class="find" action="/" role="search">
+    <input type="search" name="q" value="{{ q|default('') }}" placeholder="10к 0805, датчик I2C 3.3 В, K1-S2" aria-label="Пошук деталей або коду місця">
+    <button aria-label="Знайти">{{ ic('search') }}</button>
+  </form>
+  <nav class="nav" aria-label="Розділи">
+    {% for key, href, text, icon in [('parts','/','Деталі','chip'),('locations','/locations','Місця','drawers'),('add','/add','Додати','plus'),('drafts','/drafts','Чернетки','draft'),('labels','/labels','Етикетки','label'),('settings','/settings','Налаштування','gear')] %}
+    <a href="{{ href }}" class="n-{{ key }}" {% if nav|default('')==key %}aria-current="page"{% endif %}>{{ ic(icon) }}<span{% if key=='settings' %} class="long"{% endif %}>{{ text }}</span>{% if key=='settings' %}<span class="short" aria-hidden="true">Налашт.</span>{% endif %}{% if key=='drafts' and draft_count %}<b class="count">{{ draft_count }}</b>{% endif %}</a>
+    {% endfor %}
+  </nav>
+</header>
+{% if backup_error %}<a class="alarm" href="/backup">Резервна копія не створюється: {{ backup_error }}</a>{% endif %}
+{% if flash %}<p class="flash {{ flash.kind }}" role="status">{{ flash.text }}</p>{% endif %}
+<main>{% block main %}{% endblock %}</main>
+{% endblock %}
+</body>
+</html>
