@@ -90,7 +90,8 @@ def build(items, base, w=40, h=26):
             cv.setFont("LabB", ns)
             cv.drawString(tx * mm, y, line)
         y -= 1.5
-        for line in wrap(it["path"], "Lab", 5.75, tw, 3):
+        room = int((y - (strip + 0.6) * mm) / (5.75 * 1.2))  # скільки рядків ще вміститься над кодом
+        for line in wrap(it["path"], "Lab", 5.75, tw, min(room, 3)) if room > 0 else ():
             y -= 5.75 * 1.2
             if y < (strip + 0.6) * mm:
                 break
